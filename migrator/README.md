@@ -1,0 +1,7 @@
+# Lean migrator
+
+The migrator moves an EIP-7702 delegated account to EIP-7851 code-controlled delegation. After authorizing the initial delegation to the migrator, the account calls itself with two 32-byte words, the leanSPHINCS public key and the implementation address in the low 160 bits of the second word. The migrator writes the key into the account's slot 0 and runs SETSELFDELEGATE. The delegation becomes `0xef0101 || implementation` at the end of the top-level transaction or frame, disabling the old ECDSA key's transaction and authorization paths. The next frame transaction can use PROOF, VERIFY and SENDER through the new implementation.
+
+All three compiled versions take no constructor arguments. They reject calls from another address and calldata shorter than 64 bytes. They ignore trailing calldata and revert if SETSELFDELEGATE returns failure. The local tests installed EIP-7702 delegation in a separate transaction, then used a signed type-2 self-call and checked a subsequent frame transaction. The builds vary in size and gas. [EIP-7851](https://github.com/ethereum/EIPs/blob/2531ce094ea203db1999382143aa12b081b524e1/EIPS/eip-7851.md)
+
+The hand-written reference reads the calldata words directly, so short data is zero-padded. It uses EIP-8298 SETCODEFROM to adopt code in place of EIP-7851 delegation. [Hand-written migrator](https://github.com/ethpandaops/spamoor/blob/d163f41154bba1b5db67ca99f9c8973c3c0d65c5/scenarios/frametx-lean/migrator.geas)
