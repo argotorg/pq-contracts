@@ -6,4 +6,4 @@ A self-paid transaction uses PROOF, VERIFY with scope 3 (execution and payment),
 
 Each account constructor takes one 32-byte key word, `PK.seed || PK.root`. A migrated account reads that word from its own slot 0 when it runs the implementation through delegation. Classic Solidity also includes `LeanAccountTemplate`, which takes no arguments and emits the same runtime as `LeanAccount`.
 
-The archived builds matched the hand-written account on the tested receipts and state changes, with different bytecode and gas usage. The generated Fe listing recovers its jump labels heuristically from the compiled runtime. [Hand-written account](https://github.com/ethpandaops/spamoor/blob/d163f41154bba1b5db67ca99f9c8973c3c0d65c5/scenarios/frametx-lean/account.geas) · [Fe runtime listing](fe/build/lean_account.sonatina-o2.geas)
+The archived builds matched the hand-written account on the tested receipts and state changes, with different bytecode and gas usage. [Hand-written account](https://github.com/ethpandaops/spamoor/blob/d163f41154bba1b5db67ca99f9c8973c3c0d65c5/scenarios/frametx-lean/account.geas) · [Fe runtime listing](fe/build/lean_account.sonatina-o2.geas)
