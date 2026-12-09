@@ -1,6 +1,6 @@
 # Post-quantum contracts
 
-An account, a migrator and a paymaster for Ethereum's frame transactions (EIP-8141, with EIP-7851 for the migrator), each written in classic Solidity, Fe and Core Solidity. They mirror the hand-written geas contracts that the test network's load generator uses.
+An account, a migrator and a paymaster for Ethereum's frame transactions (EIP-8141, with EIP-7851 for the migrator), targeting hegota-devnet-0, the first test network of the Hegotá upgrade. Each is written in classic Solidity, Fe and Core Solidity. They mirror the hand-written geas contracts that the test network's load generator uses.
 
 Each contract has its own folder with the three sources and their compiled bytecode under `build/`.
 
