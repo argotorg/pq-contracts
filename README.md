@@ -1,4 +1,4 @@
-# Frame transaction contracts for hegota-devnet-0
+# Post-quantum contracts
 
 An account, a migrator and a paymaster for Ethereum's frame transactions (EIP-8141, with EIP-7851 for the migrator), each written in classic Solidity, Fe and Core Solidity. They mirror the hand-written geas contracts that the test network's load generator uses.
 
