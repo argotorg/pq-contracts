@@ -15,9 +15,11 @@ Runtime bytes / gas, measured on fevm. Gas is the account's VERIFY frame, the mi
 | Core Solidity (Sonatina) | 63 / 2,337 | 46 / 135,507 | 1,244 / 7,399 |
 | Classic Solidity (via IR, optimized) | 74 / 2,344 | 40 / 135,264 | 967 / 5,270 |
 | Classic Solidity (SSA-CFG, optimized) | 63 / 2,331 | 37 / 135,260 | 913 / 5,255 |
+| Classic Solidity (via IR, `--optimize-runs 999999999`) | 74 / 2,344 | 52 / 135,248 | 1,580 / 5,246 |
+| Classic Solidity (SSA-CFG, `--optimize-runs 999999999`) | 63 / 2,331 | 52 / 135,248 | 1,611 / 5,244 |
 | Core Solidity (Yul) | 116 / 2,457 | 83 / 135,594 | 1,268 / 7,728 |
 
-The SSA-CFG row is the classic Solidity source built with `--via-ssa-cfg` in place of `--via-ir`.
+The SSA-CFG rows are the classic Solidity source built with `--via-ssa-cfg` in place of `--via-ir`. The rows without a runs setting use solc's default of 200.
 
 ## Building
 
