@@ -1,0 +1,94 @@
+//! Solidity ABI entry points for the three raw-byte verifiers.
+
+use core::MemBuffer
+use std::abi::{Bytes, Bytes32, bytes_from_word}
+use ingot::{lean_xmss, sphincs_v1, sphincs_v2}
+
+pub msg Verify32 {
+    #[selector = sol("verify(bytes32,bytes32,bytes)")]
+    Verify { key: Bytes32, message: Bytes32, signature: Bytes } -> bool,
+}
+
+pub contract LeanXmssVerifier {
+    recv Verify32 {
+        Verify { key, message, signature } -> bool {
+            if signature.len() != lean_xmss::SIGNATURE_LEN { return false }
+            let key = bytes_from_word(key.val)
+            let message = bytes_from_word(message.val)
+            lean_xmss::verify(key.span(), message.span(), signature.span())
+        }
+    }
+}
+
+pub contract LeanSphincsV1Verifier {
+    recv Verify32 {
+        Verify { key, message, signature } -> bool {
+            if signature.len() != sphincs_v1::SIGNATURE_LEN { return false }
+            let key = bytes_from_word(key.val)
+            let message = bytes_from_word(message.val)
+            sphincs_v1::verify(key.span(), message.span(), signature.span())
+        }
+    }
+}
+
+pub msg Verify36 {
+    #[selector = sol("verify(bytes32,bytes32,bytes32,bytes32,bytes)")]
+    Verify { seed: Bytes32, root: Bytes32, message: Bytes32, tail: Bytes32, signature: Bytes } -> bool,
+}
+
+const NODE_LEN: usize = sphincs_v2::PUBLIC_KEY_LEN / 2
+const NODE_PADDING_BITS: u256 = ((32 - NODE_LEN) * 8) as u256
+const TAIL_PADDING_BITS: u256 = ((64 - sphincs_v2::MESSAGE_LEN) * 8) as u256
+
+pub contract LeanSphincsV2Verifier {
+    recv Verify36 {
+        Verify { seed, root, message, tail, signature } -> bool {
+            // The reference ABI uses zero-padded words for these three fields.
+            if seed.val & ((1 << NODE_PADDING_BITS) - 1) != 0
+                || root.val & ((1 << NODE_PADDING_BITS) - 1) != 0
+                || tail.val & ((1 << TAIL_PADDING_BITS) - 1) != 0
+                || signature.len() != sphincs_v2::SIGNATURE_LEN {
+                return false
+            }
+            var key = MemBuffer::empty()
+            key.reserve(sphincs_v2::PUBLIC_KEY_LEN)
+            key.extend_from_word(seed.val >> NODE_PADDING_BITS, len: NODE_LEN)
+            key.extend_from_word(root.val >> NODE_PADDING_BITS, len: NODE_LEN)
+            var bytes = MemBuffer::empty()
+            bytes.reserve(sphincs_v2::MESSAGE_LEN)
+            bytes.extend_from_word(message.val, len: 32)
+            bytes.extend_from_word(tail.val >> TAIL_PADDING_BITS, len: sphincs_v2::MESSAGE_LEN - 32)
+            sphincs_v2::verify(key.span(), bytes.span(), signature.span())
+        }
+    }
+}
+
+// Match the variable-length ABI of the Solidity verifier comparison.
+pub msg VerifyBytes {
+    #[selector = sol("verify(bytes,bytes,bytes)")]
+    Verify { key: Bytes, message: Bytes, signature: Bytes } -> bool,
+}
+
+pub contract LeanXmssBytesVerifier {
+    recv VerifyBytes {
+        Verify { key, message, signature } -> bool {
+            lean_xmss::verify(key.span(), message.span(), signature.span())
+        }
+    }
+}
+
+pub contract LeanSphincsV1BytesVerifier {
+    recv VerifyBytes {
+        Verify { key, message, signature } -> bool {
+            sphincs_v1::verify(key.span(), message.span(), signature.span())
+        }
+    }
+}
+
+pub contract LeanSphincsV2BytesVerifier {
+    recv VerifyBytes {
+        Verify { key, message, signature } -> bool {
+            sphincs_v2::verify(key.span(), message.span(), signature.span())
+        }
+    }
+}
