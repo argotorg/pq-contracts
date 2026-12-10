@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {HashSig} from "../src/HashSig.sol";
-import {LeanXmss} from "../src/LeanXmss.sol";
+import {HashSig, Digest, Address} from "../src/HashSig.sol";
+import {LeanXmss, LeafIndex} from "../src/LeanXmss.sol";
 import {LeanSphincs} from "../src/LeanSphincs.sol";
 
 contract PrimitiveTest is LeanXmss {
@@ -10,7 +10,8 @@ contract PrimitiveTest is LeanXmss {
     uint256 constant VALUE = uint256(0x09090909090909090909090909090909) << 128;
 
     function testFePrimitivePreimages() external view {
-        uint256 addressWord = encodeAddress(3, 5, 0x12, 0x89abcdef);
+        Address addr = encodeAddress(3, 5, 0x12, 0x89abcdef);
+        uint256 addressWord = uint256(Address.unwrap(addr));
         require(addressWord == uint256(0xefcdab89120000a3) << 192, "XMSS address");
         bytes memory work = new bytes(80 + 32);
         HashSig.Domain memory domain = HashSig.Domain(SEED, 5, 16, 16);
@@ -53,14 +54,43 @@ contract PrimitiveTest is LeanXmss {
         bytes memory work = new bytes(80 + 32);
         bytes memory compression = new bytes(64 + 32);
         HashSig.Domain memory domain = HashSig.Domain(SEED, 5, 16, 16);
-        uint256 end = HashSig.begin(compression, domain, encodeAddress(2, 0, 0, 5));
+        uint256 end = HashSig.begin(compression, domain, uint256(Address.unwrap(encodeAddress(2, 0, 0, 5))));
         return HashSig.wotsLeaf(
-            HashSig.WotsCode(16, 2, 2, 4, false), digest, input, domain, work, compression, end, chainStep
+            HashSig.WotsCode(16, 2, 2, 4, false), digest, input, domain, work, compression, end, xmssChainStep
         );
     }
 
     function samplePath(bytes calldata input) external pure returns (uint256) {
-        return HashSig.foldPath(input, HashSig.Domain(SEED, 5, 16, 16), new bytes(80 + 32), VALUE, 3, 2, parentHash);
+        return HashSig.foldPath(input, HashSig.Domain(SEED, 5, 16, 16), new bytes(80 + 32), VALUE, 3, 2, xmssParentHash);
+    }
+
+    function xmssChainStep(bytes memory, HashSig.Domain memory domain, uint256 chain, uint256 step, uint256 value)
+        private
+        pure
+        returns (uint256)
+    {
+        Digest out = chainStep(
+            Digest.wrap(bytes32(domain.seed)),
+            LeafIndex.wrap(uint32(domain.addressBase)),
+            chain,
+            step,
+            Digest.wrap(bytes32(value))
+        );
+        return uint256(Digest.unwrap(out));
+    }
+
+    function xmssParentHash(
+        bytes memory,
+        HashSig.Domain memory domain,
+        uint256 height,
+        uint256 index,
+        uint256 left,
+        uint256 right
+    ) private pure returns (uint256) {
+        Digest out = parentHash(
+            Digest.wrap(bytes32(domain.seed)), height, index, Digest.wrap(bytes32(left)), Digest.wrap(bytes32(right))
+        );
+        return uint256(Digest.unwrap(out));
     }
 
     function sampleSum(HashSig.WotsCode memory code, uint256 byteValue) private pure returns (uint256) {
