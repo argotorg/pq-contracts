@@ -4,9 +4,9 @@ Each implementation shares its Keccak, WOTS+C, and Merkle path code across the t
 
 | Scheme | [Fe](fe/) | [Core Solidity](core-solidity/) | [Classic Solidity](solidity/) | [Upstream reference](solidity/reference/) |
 | --- | --- | --- | --- | --- |
-| leanXMSS | vectors pass (27,885 gas) | vectors pass (Sonatina 42,672 gas, Yul 90,661 gas) | vectors pass (149,001 gas) | |
-| leanSPHINCS (EIP-8141) | vectors pass (112,582 gas) | vectors pass (Sonatina 154,907 gas, Yul 277,270 gas) | vectors pass (698,977 gas) | |
-| leanSPHINCS (newer design) | vectors pass (131,240 gas) | vectors pass (Sonatina 179,476 gas, Yul 272,555 gas) | vectors pass (757,460 gas) | vectors pass (81,950 gas) |
+| leanXMSS | vectors pass (27,885 gas) | vectors pass (Sonatina 42,672 gas, Yul 90,661 gas) | vectors pass (43,218 gas) | |
+| leanSPHINCS (EIP-8141) | vectors pass (112,582 gas) | vectors pass (Sonatina 154,907 gas, Yul 277,270 gas) | vectors pass (201,583 gas) | |
+| leanSPHINCS (newer design) | vectors pass (131,240 gas) | vectors pass (Sonatina 179,476 gas, Yul 272,555 gas) | vectors pass (206,362 gas) | vectors pass (81,950 gas) |
 
 Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The reference uses its fixed-width key and message ABI. The variable-length verifiers also check short keys and messages.
 
