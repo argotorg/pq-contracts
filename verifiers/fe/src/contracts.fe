@@ -1,21 +1,149 @@
 //! Solidity ABI entry points for the three raw-byte verifiers.
 
-use core::MemBuffer
-use std::abi::{Bytes, Bytes32, bytes_from_word}
-use ingot::{lean_xmss, sphincs_v1, sphincs_v2}
+use core::{Copy, MemBuffer}
+use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, Decode, Encode}
+use std::abi::{Bytes, Bytes32, SolCompat, bytes_from_word}
+use std::evm::CallData
+use ingot::{lean_xmss, primitives::ByteSlice, sphincs_v1, sphincs_v2}
+
+/// Zero-copy Solidity ABI `bytes` view over EVM calldata.
+/// Validates ABI length and bounds during decoding without copying the payload
+/// into linear memory.
+pub struct CalldataBytes {
+    start: u256,
+    len: usize,
+}
+
+impl Copy for CalldataBytes {}
+
+impl SolCompat for CalldataBytes {
+    type S = String<5>
+    const SOL_TYPE: Self::S = "bytes"
+}
+
+impl AbiSize for CalldataBytes {
+    const HEAD_SIZE: u256 = 32
+    const IS_DYNAMIC: bool = true
+}
+
+impl<A: Abi> Decode<A> for CalldataBytes {
+    #[arithmetic(unchecked)]
+    fn decode_payload<D: AbiDecoder<A>, I: ByteInput>(_ d: mut D, _ input: I) -> Self {
+        let pos = d.pos()
+        let input_len = input.len()
+        if pos > input_len || input_len - pos < 32 {
+            A::decode_error()
+        }
+        let len = input.word_at(pos)
+        let data_start = pos + 32
+        if len > input_len - data_start {
+            A::decode_error()
+        }
+        Self { start: data_start, len: len.downcast_unchecked() }
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn decode_from_prechecked_head<I: ByteInput>(_ input: I, _ pos: u256, _ input_len: u256) -> Self {
+        let len = input.word_at(pos)
+        let data_start = pos + 32
+        if len > input_len - data_start {
+            A::decode_error()
+        }
+        Self { start: data_start, len: len.downcast_unchecked() }
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn decode_from_bounded<I: ByteInput>(_ input: I, _ pos: u256, _ input_len: u256) -> Self {
+        if pos > input_len || input_len - pos < 32 {
+            A::decode_error()
+        }
+        let len = input.word_at(pos)
+        let data_start = pos + 32
+        if len > input_len - data_start {
+            A::decode_error()
+        }
+        Self { start: data_start, len: len.downcast_unchecked() }
+    }
+}
+
+impl<A: Abi> Encode<A> for CalldataBytes {
+    fn encode(self, _ out: AbiFrame) {
+        let _ = self
+        core::panic()
+    }
+}
+
+impl ByteSlice for CalldataBytes {
+    #[inline(always)]
+    fn len(self) -> usize {
+        self.len
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
+        let _ = width
+        CallData::new().word_at(self.start + offset as u256)
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
+        CallData::new().copy_to_memory_unchecked(
+            dest,
+            src_offset: self.start + offset as u256,
+            len: len as u256,
+        )
+    }
+}
+
+/// Zero-allocation 32-byte word source for fixed-width ABI wrappers.
+struct WordBytes {
+    word: u256,
+}
+
+impl Copy for WordBytes {}
+
+impl ByteSlice for WordBytes {
+    #[inline(always)]
+    fn len(self) -> usize {
+        32
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
+        let _ = width
+        self.word << ((offset * 8) as u256)
+    }
+
+    #[inline(always)]
+    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
+        let _ = (self, dest, offset, len)
+        core::panic()
+    }
+}
 
 pub msg Verify32 {
     #[selector = sol("verify(bytes32,bytes32,bytes)")]
     Verify { key: Bytes32, message: Bytes32, signature: Bytes } -> bool,
 }
 
+pub msg Verify32Calldata {
+    #[selector = sol("verify(bytes32,bytes32,bytes)")]
+    Verify { key: Bytes32, message: Bytes32, signature: CalldataBytes } -> bool,
+}
+
 pub contract LeanXmssVerifier {
-    recv Verify32 {
+    recv Verify32Calldata {
         Verify { key, message, signature } -> bool {
-            if signature.len() != lean_xmss::SIGNATURE_LEN { return false }
-            let key = bytes_from_word(key.val)
-            let message = bytes_from_word(message.val)
-            lean_xmss::verify(key.span(), message.span(), signature.span())
+            lean_xmss::verify_slices(
+                WordBytes { word: key.val },
+                WordBytes { word: message.val },
+                signature,
+            )
         }
     }
 }
@@ -69,10 +197,15 @@ pub msg VerifyBytes {
     Verify { key: Bytes, message: Bytes, signature: Bytes } -> bool,
 }
 
+pub msg VerifyBytesCalldata {
+    #[selector = sol("verify(bytes,bytes,bytes)")]
+    Verify { key: CalldataBytes, message: CalldataBytes, signature: CalldataBytes } -> bool,
+}
+
 pub contract LeanXmssBytesVerifier {
-    recv VerifyBytes {
+    recv VerifyBytesCalldata {
         Verify { key, message, signature } -> bool {
-            lean_xmss::verify(key.span(), message.span(), signature.span())
+            lean_xmss::verify_slices(key, message, signature)
         }
     }
 }

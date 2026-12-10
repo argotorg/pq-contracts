@@ -3,6 +3,7 @@
 use core::{MemSpan, Option}
 use core::num::swap_bytes
 use ingot::primitives::{
+    ByteSlice,
     ChainStep,
     Digest,
     LeafBuf,
@@ -13,7 +14,7 @@ use ingot::primitives::{
     WotsSpec,
     merkle_fold,
     permutations,
-    read_digest,
+    read_slice_digest,
     wots_complete,
 }
 
@@ -132,10 +133,10 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     }
 }
 
-pub(ingot) fn verify_with<X: XmssParams>(
-    _ public_key: MemSpan,
-    _ message: MemSpan,
-    _ signature: MemSpan,
+pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+    _ public_key: K,
+    _ message: M,
+    _ signature: S,
 ) -> bool
     where valid_xmss(
         X::Wots::N,
@@ -155,19 +156,19 @@ pub(ingot) fn verify_with<X: XmssParams>(
         return false
     }
 
-    let root = read_digest<X::Wots::N>(public_key, 0)
-    let seed = read_digest<X::Wots::N>(public_key, X::Wots::N)
-    let raw_index: u32 = unsafe { signature.read_be_unchecked<u32>(0) }
+    let root = read_slice_digest<X::Wots::N, K>(public_key, 0)
+    let seed = read_slice_digest<X::Wots::N, K>(public_key, X::Wots::N)
+    let raw_index: u32 = (signature.read_word_prefix(0, X::INDEX_LEN) >> 224).downcast_truncate()
     let leaf_index_le = (raw_index as u256) << 224
     let leaf_index = swap_bytes(raw_index)
 
     var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
     work.write_digest(offset: 0, seed)
     work.write_word(offset: X::Wots::N, leaf_index_le | MSG_TAG)
-    work.copy_span(offset: X::PREFIX_LEN, message)
+    work.write_word(offset: X::PREFIX_LEN, message.read_word_prefix(0, X::MESSAGE_LEN))
     work.write_digest(
         offset: X::PREFIX_LEN + X::MESSAGE_LEN,
-        read_digest<X::Wots::N>(signature, X::INDEX_LEN),
+        read_slice_digest<X::Wots::N, S>(signature, X::INDEX_LEN),
     )
     let digest = work.digest<X::Wots::N>(X::MESSAGE_INPUT_LEN)
 
@@ -177,7 +178,7 @@ pub(ingot) fn verify_with<X: XmssParams>(
 
     let domain = Domain<X> { chain_base: leaf_index_le | CHAIN_TAG }
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>>(
+        wots_complete<X::Wots, Domain<X>, S>(
             digest,
             signature,
             X::CHAINS_OFFSET,
@@ -188,7 +189,7 @@ pub(ingot) fn verify_with<X: XmssParams>(
     let Option::Some(leaf) = leaf_opt else { return false }
 
     with (WorkBuf = mut work) {
-        merkle_fold<X::Wots::N, Domain<X>>(
+        merkle_fold<X::Wots::N, Domain<X>, S>(
             domain,
             leaf,
             leaf_index as u64,
@@ -199,6 +200,14 @@ pub(ingot) fn verify_with<X: XmssParams>(
     } == root
 }
 
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+    _ public_key: K,
+    _ message: M,
+    _ signature: S,
+) -> bool {
+    verify_with<Parameters, K, M, S>(public_key, message, signature)
+}
+
 pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
-    verify_with<Parameters>(public_key, message, signature)
+    verify_with<Parameters, MemSpan, MemSpan, MemSpan>(public_key, message, signature)
 }

@@ -7,6 +7,53 @@ use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
 use std::evm::ops::byte
 
+/// Read-only byte sequence used by verifiers, unifying in-memory `MemSpan`
+/// (native tests and library callers) with zero-copy EVM calldata views.
+pub(ingot) trait ByteSlice {
+    fn len(self) -> usize
+    /// Return a `u256` whose high `width` bytes equal `self[offset..offset + width]`.
+    /// Low `32 - width` bytes are unspecified. Caller has validated input lengths.
+    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256
+    /// Copy `len` bytes starting at `offset` into `dest`.
+    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize)
+}
+
+impl ByteSlice for MemSpan {
+    #[inline(always)]
+    fn len(self) -> usize {
+        self.len()
+    }
+
+    #[inline(always)]
+    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
+        if width == 32 {
+            return unsafe { self.read_be_unchecked<u256>(offset) }
+        }
+        if width == 16 {
+            return (unsafe { self.read_be_unchecked<u128>(offset) } as u256) << 128
+        }
+        if width == 18 {
+            let hi = (unsafe { self.read_be_unchecked<u128>(offset) } as u256) << 128
+            let lo = (unsafe { self.read_be_unchecked<u16>(offset + 16) } as u256) << 112
+            return hi | lo
+        }
+        if width == 4 {
+            return (unsafe { self.read_be_unchecked<u32>(offset) } as u256) << 224
+        }
+        read_prefix(self, offset, width)
+    }
+
+    #[inline(always)]
+    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
+        ptr::copy_raw(dest, source: ptr::offset_bytes(self.ptr(), offset), len)
+    }
+}
+
+#[inline(always)]
+pub(ingot) fn read_slice_digest<const N: usize, B: ByteSlice>(_ bytes: B, _ offset: usize) -> Digest<N> {
+    Digest<N>::from_raw(bytes.read_word_prefix(offset, N))
+}
+
 /// Repeat a single byte `count` times into the low `count` bytes of a `u256`.
 pub(ingot) const fn repeat_byte(_ byte: u8, _ count: usize) -> u256 {
     var acc: u256 = 0
@@ -148,9 +195,9 @@ pub(ingot) trait NodeStep<const N: usize> {
 /// writing each endpoint into `compression` starting at `comp_offset` and
 /// hashing `comp_offset + W::CHAINS * W::N` bytes.
 #[arithmetic(unchecked)]
-pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>>(
+pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
     _ digest: Digest<W::N>,
-    _ signature: MemSpan,
+    _ signature: B,
     _ chains_offset: usize,
     _ domain: H,
     _ comp_offset: usize,
@@ -176,7 +223,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>>(
             d
         }
         let delta = chain * W::N
-        var value = read_digest<W::N>(signature, chains_offset + delta)
+        var value = read_slice_digest<W::N, B>(signature, chains_offset + delta)
         var from = digit
         while from < W::MAX_DIGIT {
             value = domain.step_hash(chain, from, value)
@@ -189,12 +236,12 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>>(
 }
 
 #[arithmetic(unchecked)]
-pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>>(
+pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, B: ByteSlice>(
     _ domain: H,
     _ leaf: Digest<N>,
     _ leaf_index: u64,
     _ height: usize,
-    _ signature: MemSpan,
+    _ signature: B,
     _ path_offset: usize,
 ) -> Digest<N>
     uses (work: mut WorkBuf)
@@ -203,7 +250,7 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>>(
     var index = leaf_index
     var level: usize = 0
     while level < height {
-        let sibling = read_digest<N>(signature, path_offset + level * N)
+        let sibling = read_slice_digest<N, B>(signature, path_offset + level * N)
         let right_child = index & 1 == 1
         index >>= 1
         let (left, right) = if right_child { (sibling, node) } else { (node, sibling) }
@@ -281,6 +328,11 @@ impl<const CAP: usize> Scratch<CAP> {
     #[inline(always)]
     pub(ingot) fn copy_span(mut self, offset: usize, _ src: MemSpan) {
         unsafe { ptr::copy(dest: ptr::offset_bytes(self.buf.ptr(), offset), source: src) }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn copy_slice<B: ByteSlice>(mut self, offset: usize, _ src: B, _ src_offset: usize, _ len: usize) {
+        unsafe { src.copy_to_mem(ptr::offset_bytes(self.buf.ptr(), offset), src_offset, len) }
     }
 
     #[inline(always)]
