@@ -1,8 +1,299 @@
 //! Shared hash, WOTS+C and Merkle operations (parametric design §II.3).
 
-use core::{MemBuffer, MemSpan, Option}
+use core::{Copy, MemBuffer, MemSpan, Option}
 use core::num::swap_bytes
+use core::ops::{Eq, WrappingMul}
+use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
+
+/// Repeat a single byte `count` times into the low `count` bytes of a `u256`.
+pub(ingot) const fn repeat_byte(_ byte: u8, _ count: usize) -> u256 {
+    var acc: u256 = 0
+    var i: usize = 0
+    while i < count {
+        acc = (acc << 8) | (byte as u256)
+        i += 1
+    }
+    acc
+}
+
+/// Repeat a 16-bit lane `count` times into the low `2 * count` bytes of a `u256`.
+pub(ingot) const fn repeat_u16(_ lane: u16, _ count: usize) -> u256 {
+    var acc: u256 = 0
+    var i: usize = 0
+    while i < count {
+        acc = (acc << 16) | (lane as u256)
+        i += 1
+    }
+    acc
+}
+
+/// Compile-time consistency relation for a WOTS+C parameter set.
+pub(ingot) const fn valid_wots(_ n: usize, _ digit_bits: usize, _ target_sum: usize) -> bool {
+    n > 0 && n <= 32
+        && (digit_bits == 1 || digit_bits == 2 || digit_bits == 4 || digit_bits == 8)
+        && ((8 * n) % digit_bits == 0)
+        && target_sum > 0
+        && target_sum < (8 * n / digit_bits) * ((1 << digit_bits) - 1)
+}
+
+/// Compile-time WOTS+C parameter specification. Invalid combinations fail
+/// typechecking via `where valid_wots(...)`.
+pub(ingot) struct WotsSpec<
+    const N: usize,
+    const DIGIT_BITS: usize,
+    const TARGET_SUM: usize,
+    const LEAST_FIRST: bool,
+>
+    where valid_wots(N, DIGIT_BITS, TARGET_SUM)
+{}
+
+pub(ingot) trait WotsParams {
+    const N: usize
+    const DIGIT_BITS: usize
+    const TARGET_SUM: usize
+    const LEAST_FIRST: bool
+
+    const CHAINS: usize = (8 * Self::N) / Self::DIGIT_BITS
+    const MAX_DIGIT: usize = (1 << Self::DIGIT_BITS) - 1
+    const DIGITS_PER_BYTE: usize = 8 / Self::DIGIT_BITS
+    const CHAIN_STEPS: usize = Self::CHAINS * Self::MAX_DIGIT - Self::TARGET_SUM
+
+    // CTFE SWAR constants for branchless digit summation.
+    const SHIFT_DOWN: u256 = ((32 - Self::N) * 8) as u256
+    const MASK_2: u256 = repeat_byte(0x33, Self::N)
+    const MASK_4: u256 = repeat_byte(0x0f, Self::N)
+    const MUL_ONES_8: u256 = repeat_byte(0x01, Self::N)
+    const MASK_BYTE_PAIRS: u256 = repeat_u16(0x00ff, Self::N / 2)
+    const MUL_ONES_16: u256 = repeat_u16(0x0001, Self::N / 2)
+    const SUM_SHIFT_8: u256 = ((Self::N - 1) * 8) as u256
+    const SUM_SHIFT_16: u256 = ((Self::N - 2) * 8) as u256
+}
+
+impl<
+    const N: usize,
+    const DIGIT_BITS: usize,
+    const TARGET_SUM: usize,
+    const LEAST_FIRST: bool,
+> WotsParams for WotsSpec<N, DIGIT_BITS, TARGET_SUM, LEAST_FIRST> {
+    const N: usize = N
+    const DIGIT_BITS: usize = DIGIT_BITS
+    const TARGET_SUM: usize = TARGET_SUM
+    const LEAST_FIRST: bool = LEAST_FIRST
+}
+
+/// Sum of the `W::CHAINS` base-`2^W::DIGIT_BITS` digits in the top `W::N` bytes.
+/// Uses compile-time SWAR masks for 2-bit and 4-bit digits.
+#[inline(always)]
+pub(ingot) fn wots_digit_sum<W: WotsParams>(_ digest: Digest<W::N>) -> usize {
+    if W::DIGIT_BITS == 2 && W::N <= 21 {
+        let d = digest.raw >> W::SHIFT_DOWN
+        let p = (d & W::MASK_2) + ((d >> 2) & W::MASK_2)
+        let b = (p + (p >> 4)) & W::MASK_4
+        let total: usize = ((b.wrapping_mul(W::MUL_ONES_8) >> W::SUM_SHIFT_8) & 0xff).downcast_truncate()
+        return total
+    }
+    if W::DIGIT_BITS == 4 && W::N % 2 == 0 {
+        let d = digest.raw >> W::SHIFT_DOWN
+        let b = (d & W::MASK_4) + ((d >> 4) & W::MASK_4)
+        let h = (b + (b >> 8)) & W::MASK_BYTE_PAIRS
+        let total: usize = ((h.wrapping_mul(W::MUL_ONES_16) >> W::SUM_SHIFT_16) & 0xffff).downcast_truncate()
+        return total
+    }
+    var rem = digest.raw
+    var sum: usize = 0
+    let shift = (256 - W::DIGIT_BITS) as u256
+    let step = W::DIGIT_BITS as u256
+    for _ in 0..W::CHAINS {
+        let digit: usize = (rem >> shift).downcast_truncate()
+        sum += digit
+        rem <<= step
+    }
+    sum
+}
+
+pub(ingot) trait ChainStep<const N: usize, const WORK_CAP: usize> {
+    fn step_hash(self, _ work: mut Scratch<WORK_CAP>, _ chain: usize, _ from: usize, _ value: Digest<N>) -> Digest<N>
+}
+
+pub(ingot) trait NodeStep<const N: usize, const WORK_CAP: usize> {
+    fn node_hash(
+        self,
+        _ work: mut Scratch<WORK_CAP>,
+        _ height: usize,
+        _ index: u64,
+        _ left: Digest<N>,
+        _ right: Digest<N>,
+    ) -> Digest<N>
+}
+
+/// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
+/// writing each endpoint into `compression` starting at `comp_offset` and
+/// hashing `comp_offset + W::CHAINS * W::N` bytes.
+#[inline(always)]
+pub(ingot) fn wots_complete<
+    W: WotsParams,
+    const WORK_CAP: usize,
+    const COMP_CAP: usize,
+    H: ChainStep<W::N, WORK_CAP>,
+>(
+    _ digest: Digest<W::N>,
+    _ signature: MemSpan,
+    _ chains_offset: usize,
+    _ domain: H,
+    _ work: mut Scratch<WORK_CAP>,
+    _ compression: mut Scratch<COMP_CAP>,
+    _ comp_offset: usize,
+) -> Option<Digest<W::N>> {
+    if wots_digit_sum<W>(digest) != W::TARGET_SUM {
+        return Option::None
+    }
+    var src_off = chains_offset
+    var comp_off = comp_offset
+    var rem = digest.raw
+    if W::LEAST_FIRST {
+        var chain: usize = 0
+        for _ in 0..W::N {
+            var byte_val: usize = (rem >> 248).downcast_truncate()
+            rem <<= 8
+            for _ in 0..W::DIGITS_PER_BYTE {
+                let digit = byte_val & W::MAX_DIGIT
+                byte_val >>= W::DIGIT_BITS
+                var value = read_digest<W::N>(signature, src_off)
+                for from in digit..W::MAX_DIGIT {
+                    value = domain.step_hash(mut work, chain, from, value)
+                }
+                compression.write_digest(offset: comp_off, value)
+                src_off += W::N
+                comp_off += W::N
+                chain += 1
+            }
+        }
+    } else {
+        let top_shift = (256 - W::DIGIT_BITS) as u256
+        let step_shift = W::DIGIT_BITS as u256
+        for chain in 0..W::CHAINS {
+            let digit: usize = (rem >> top_shift).downcast_truncate()
+            rem <<= step_shift
+            var value = read_digest<W::N>(signature, src_off)
+            for from in digit..W::MAX_DIGIT {
+                value = domain.step_hash(mut work, chain, from, value)
+            }
+            compression.write_digest(offset: comp_off, value)
+            src_off += W::N
+            comp_off += W::N
+        }
+    }
+    Option::Some(compression.digest<W::N>(comp_offset + W::CHAINS * W::N))
+}
+
+#[inline(always)]
+pub(ingot) fn merkle_fold<const N: usize, const WORK_CAP: usize, H: NodeStep<N, WORK_CAP>>(
+    _ domain: H,
+    _ work: mut Scratch<WORK_CAP>,
+    _ leaf: Digest<N>,
+    _ leaf_index: u64,
+    _ height: usize,
+    _ signature: MemSpan,
+    _ path_offset: usize,
+) -> Digest<N> {
+    var node = leaf
+    var index = leaf_index
+    var sib_off = path_offset
+    for level in 0..height {
+        let sibling = read_digest<N>(signature, sib_off)
+        let right_child = index & 1 == 1
+        index >>= 1
+        node = if right_child {
+            domain.node_hash(mut work, level + 1, index, sibling, node)
+        } else {
+            domain.node_hash(mut work, level + 1, index, node, sibling)
+        }
+        sib_off += N
+    }
+    node
+}
+
+/// Left-aligned `N`-byte digest held in the high `N` bytes of a `u256`.
+/// Low `32 - N` bytes are unspecified slack; `Eq` compares only the top `N`
+/// bytes and `to_word` clears the slack.
+pub(ingot) struct Digest<const N: usize> {
+    pub(ingot) raw: u256,
+}
+
+impl<const N: usize> Copy for Digest<N> {}
+
+impl<const N: usize> Digest<N> {
+    pub(ingot) const SHIFT: u256 = ((32 - N) * 8) as u256
+
+    #[inline(always)]
+    pub(ingot) fn from_raw(_ raw: u256) -> Self {
+        Self { raw }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn to_word(self) -> u256 {
+        (self.raw >> Self::SHIFT) << Self::SHIFT
+    }
+}
+
+impl<const N: usize> Eq for Digest<N> {
+    #[inline(always)]
+    fn eq(self, _ other: Self) -> bool {
+        ((self.raw ^ other.raw) >> Self::SHIFT) == 0
+    }
+}
+
+#[inline(always)]
+pub(ingot) fn read_digest<const N: usize>(_ bytes: MemSpan, _ offset: usize) -> Digest<N> {
+    if N == 16 {
+        return Digest<N>::from_raw((unsafe { bytes.read_be_unchecked<u128>(offset) } as u256) << 128)
+    }
+    if N == 18 {
+        let hi = (unsafe { bytes.read_be_unchecked<u128>(offset) } as u256) << 128
+        let lo = (unsafe { bytes.read_be_unchecked<u16>(offset + 16) } as u256) << 112
+        return Digest<N>::from_raw(hi | lo)
+    }
+    Digest<N>::from_raw(read_prefix(bytes, offset, N))
+}
+
+/// Fixed-capacity reusable preimage buffer with one trailing word of slack so
+/// any 32-byte word store starting within `0..CAP` stays inside the allocation.
+pub(ingot) struct Scratch<const CAP: usize> {
+    buf: FixedMemBuffer<{ CAP + 32 }>,
+}
+
+impl<const CAP: usize> Scratch<CAP> {
+    #[inline(always)]
+    pub(ingot) fn new() -> Self {
+        Self { buf: unsafe { FixedMemBuffer<{ CAP + 32 }>::alloc_uninit() } }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn write_word(mut self, offset: usize, _ value: u256) {
+        unsafe { self.buf.span().write_be_unchecked<u256>(offset, value) }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn write_digest<const N: usize>(mut self, offset: usize, _ value: Digest<N>) {
+        self.write_word(offset, value.raw)
+    }
+
+    #[inline(always)]
+    pub(ingot) fn copy_span(mut self, offset: usize, _ src: MemSpan) {
+        unsafe { ptr::copy(dest: ptr::offset_bytes(self.buf.ptr(), offset), source: src) }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn keccak(self, _ len: usize) -> u256 {
+        keccak256(unsafe { MemSpan::from_raw_parts(ptr: self.buf.ptr(), len) })
+    }
+
+    #[inline(always)]
+    pub(ingot) fn digest<const N: usize>(self, _ len: usize) -> Digest<N> {
+        Digest<N>::from_raw(self.keccak(len))
+    }
+}
 
 // Values are left-aligned in a big-endian word. Truncation clears the suffix.
 #[inline(always)]
@@ -83,7 +374,7 @@ pub(ingot) struct WotsCode {
 }
 
 impl WotsCode {
-    fn digit(self, _ digest: u256, _ index: usize) -> usize {
+    pub(ingot) fn digit(self, _ digest: u256, _ index: usize) -> usize {
         let bit = index * self.bits
         let shift = if self.least_first { 248 - (bit / 8) * 8 + bit % 8 } else { 256 - bit - self.bits }
         let value: usize = (digest >> shift as u256).downcast_truncate()

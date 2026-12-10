@@ -1,14 +1,28 @@
 //! leanXMSS verification (LeanXmss.lean, Verification and Codeword).
 
 use core::{MemSpan, Option}
-use ingot::primitives::{ChainHash, NodeHash, Preimage, WotsCode, path_fold, permutations, read_prefix, wots_leaf, xmss_address}
+use ingot::primitives::{
+    ChainStep,
+    Digest,
+    NodeStep,
+    Scratch,
+    WotsParams,
+    WotsSpec,
+    merkle_fold,
+    permutations,
+    read_digest,
+    wots_complete,
+    xmss_address,
+}
 
 const WIDTH: usize = 16
 const ADDRESS_LEN: usize = 16
 const HEIGHT: usize = 32
 const DIGIT_BITS: usize = 2
-const CHAINS: usize = 8 * WIDTH / DIGIT_BITS
 const TARGET_SUM: usize = 133
+
+type XmssWots = WotsSpec<WIDTH, DIGIT_BITS, TARGET_SUM, true>
+const CHAINS: usize = XmssWots::CHAINS
 
 // Wire layout (§A.3). The key stores the root first.
 pub const PUBLIC_KEY_LEN: usize = 2 * WIDTH
@@ -28,29 +42,46 @@ const PREFIX_LEN: usize = WIDTH + ADDRESS_LEN
 const MESSAGE_INPUT_LEN: usize = PREFIX_LEN + MESSAGE_LEN + WIDTH
 const LEAF_INPUT_LEN: usize = PREFIX_LEN + CHAINS * WIDTH
 const STEP_INPUT_LEN: usize = PREFIX_LEN + 2 * WIDTH
-const CHAIN_STEPS: usize = CHAINS * ((1 << DIGIT_BITS) - 1) - TARGET_SUM
 const VERIFY_PERMUTATIONS: usize = permutations(MESSAGE_INPUT_LEN) + permutations(LEAF_INPUT_LEN)
-    + (CHAIN_STEPS + HEIGHT) * permutations(STEP_INPUT_LEN)
+    + (XmssWots::CHAIN_STEPS + HEIGHT) * permutations(STEP_INPUT_LEN)
 const VALID: u8 = 1 / (if PUBLIC_KEY_LEN == 32 && SIGNATURE_LEN == 1556 && VERIFY_PERMUTATIONS == 100 { 1 } else { 0 })
 
-struct Domain { seed: u256, leaf_index: u32 }
+struct Domain { leaf_index: u32 }
 
-impl ChainHash for Domain {
-    fn step_hash(self, _ work: mut Preimage, _ chain: usize, _ from: usize, _ value: u256) -> u256 {
-        work.begin(self.seed, WIDTH, xmss_address(CHAIN, from.downcast_unchecked(), 0, self.leaf_index), ADDRESS_LEN)
-        work.word(value, WIDTH)
+impl ChainStep<WIDTH, MESSAGE_INPUT_LEN> for Domain {
+    #[inline(always)]
+    fn step_hash(
+        self,
+        _ work: mut Scratch<MESSAGE_INPUT_LEN>,
+        _ chain: usize,
+        _ from: usize,
+        _ value: Digest<WIDTH>,
+    ) -> Digest<WIDTH> {
+        work.write_word(offset: WIDTH, xmss_address(CHAIN, from.downcast_unchecked(), 0, self.leaf_index))
+        work.write_digest(offset: PREFIX_LEN, value)
         // §A.4: LE128(chain), with chain in 0..64.
-        work.word((chain as u256) << 248, WIDTH)
-        work.digest(WIDTH)
+        work.write_word(offset: PREFIX_LEN + WIDTH, (chain as u256) << 248)
+        work.digest<WIDTH>(STEP_INPUT_LEN)
     }
 }
 
-impl NodeHash for Domain {
-    fn node_hash(self, _ work: mut Preimage, _ height: usize, _ index: u64, _ left: u256, _ right: u256) -> u256 {
-        work.begin(self.seed, WIDTH, xmss_address(NODE, 0, height.downcast_unchecked(), index.downcast_unchecked()), ADDRESS_LEN)
-        work.word(left, WIDTH)
-        work.word(right, WIDTH)
-        work.digest(WIDTH)
+impl NodeStep<WIDTH, MESSAGE_INPUT_LEN> for Domain {
+    #[inline(always)]
+    fn node_hash(
+        self,
+        _ work: mut Scratch<MESSAGE_INPUT_LEN>,
+        _ height: usize,
+        _ index: u64,
+        _ left: Digest<WIDTH>,
+        _ right: Digest<WIDTH>,
+    ) -> Digest<WIDTH> {
+        work.write_word(
+            offset: WIDTH,
+            xmss_address(NODE, 0, height.downcast_unchecked(), index.downcast_unchecked()),
+        )
+        work.write_digest(offset: PREFIX_LEN, left)
+        work.write_digest(offset: PREFIX_LEN + WIDTH, right)
+        work.digest<WIDTH>(STEP_INPUT_LEN)
     }
 }
 
@@ -60,22 +91,39 @@ pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -
         return false
     }
 
-    let root = read_prefix(public_key, 0, WIDTH)
-    let seed = read_prefix(public_key, WIDTH, WIDTH)
+    let root = read_digest<WIDTH>(public_key, 0)
+    let seed = read_digest<WIDTH>(public_key, WIDTH)
     let leaf_index = signature.read_le<u32>(0)
-    let domain = Domain { seed, leaf_index }
+    let domain = Domain { leaf_index }
 
-    var work = Preimage::new(MESSAGE_INPUT_LEN)
-    work.begin(seed, WIDTH, xmss_address(MESSAGE, 0, 0, leaf_index), ADDRESS_LEN)
-    work.append(message)
-    work.word(read_prefix(signature, INDEX_LEN, WIDTH), WIDTH)
-    let digest = work.digest(WIDTH)
+    var work = Scratch<MESSAGE_INPUT_LEN>::new()
+    work.write_digest(offset: 0, seed)
+    work.write_word(offset: WIDTH, xmss_address(MESSAGE, 0, 0, leaf_index))
+    work.copy_span(offset: PREFIX_LEN, message)
+    work.write_digest(offset: PREFIX_LEN + MESSAGE_LEN, read_digest<WIDTH>(signature, INDEX_LEN))
+    let digest = work.digest<WIDTH>(MESSAGE_INPUT_LEN)
 
-    var compression = Preimage::new(LEAF_INPUT_LEN)
-    compression.begin(seed, WIDTH, xmss_address(LEAF, 0, 0, leaf_index), ADDRESS_LEN)
-    let code = WotsCode { width: WIDTH, bits: DIGIT_BITS, count: CHAINS, target_sum: TARGET_SUM, least_first: true }
-    let chains = signature.slice(offset: CHAINS_OFFSET, len: CHAINS * WIDTH)
-    let Option::Some(leaf) = wots_leaf(code, digest, chains, domain, mut work, mut compression) else { return false }
+    var compression = Scratch<LEAF_INPUT_LEN>::new()
+    compression.write_digest(offset: 0, seed)
+    compression.write_word(offset: WIDTH, xmss_address(LEAF, 0, 0, leaf_index))
 
-    path_fold(domain, mut work, WIDTH, leaf, leaf_index as u64, HEIGHT, signature.tail(PATH_OFFSET)) == root
+    let Option::Some(leaf) = wots_complete<XmssWots, MESSAGE_INPUT_LEN, LEAF_INPUT_LEN, Domain>(
+        digest,
+        signature,
+        CHAINS_OFFSET,
+        domain,
+        mut work,
+        mut compression,
+        PREFIX_LEN,
+    ) else { return false }
+
+    merkle_fold<WIDTH, MESSAGE_INPUT_LEN, Domain>(
+        domain,
+        mut work,
+        leaf,
+        leaf_index as u64,
+        HEIGHT,
+        signature,
+        PATH_OFFSET,
+    ) == root
 }
