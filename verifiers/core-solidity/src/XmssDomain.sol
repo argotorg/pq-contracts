@@ -106,7 +106,7 @@ impl TweakHash<Xmss> {
         return scratch.leafBuf + 32;
     }
 
-    function prepareChain(p: Proxy<Xmss>, shortBuf: word, otsBase: word, chain: word) returns (word) {
+    function prepareChain(p: Proxy<Xmss>, shortBuf: word, chain: word) returns (word) {
         // LE128(chain), with the chain index below 64.
         return shl(248, chain);
     }

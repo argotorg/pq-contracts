@@ -145,7 +145,7 @@ trait TweakHash<s> where s: SchemeParams {
     function hashForsLeaf(p: Proxy<s>, shortBuf: word, treeBase: word, index: word, secret: word) returns (word);
     function prepareForsRoots(p: Proxy<s>, scratch: Scratch, layer: word, tree: word, leaf: word) returns (word);
     function prepareWots(p: Proxy<s>, scratch: Scratch, otsBase: word) returns (word);
-    function prepareChain(p: Proxy<s>, shortBuf: word, otsBase: word, chain: word) returns (word);
+    function prepareChain(p: Proxy<s>, shortBuf: word, chain: word) returns (word);
     function stepChain(p: Proxy<s>, shortBuf: word, chainState: word, step: word, value: word) returns (word);
     function parentHash(
         p: Proxy<s>,
@@ -259,6 +259,9 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
     if (target == 0 || target >= chains * last) {
         panic(0x54);
     }
+    if (chains > 256 || last >= 256) {
+        panic(0x57);
+    }
     match (SchemeParams.authKind(p)) {
         case .SingleTree {
             if (SchemeParams.forsTrees(p) != 0 || SchemeParams.bottomHeight(p) == 0
@@ -339,13 +342,14 @@ function normalizeDigits<s>(p: Proxy<s>, digest: word) returns (word) where s: S
 }
 
 // Read an MSB-first bit slice across two consecutive 32-byte digest blocks.
+// Uses strict `<` comparisons so constant-offset slices fold without `std.not`.
 function digestBits(first: word, second: word, offset: word, length: word) returns (word) {
     let end: word = offset + length;
     let value: word = 0;
-    if (end <= 256) {
+    if (end < 257) {
         value = shr(256 - end, first);
     } else {
-        if (offset >= 256) {
+        if (255 < offset) {
             value = shr(512 - end, second);
         } else {
             value = shl(end - 256, first) | shr(512 - end, second);
@@ -370,35 +374,34 @@ function recoverWotsLeaf<s>(
     let last: word = chainLast(p);
     let target: word = SchemeParams.targetSum(p);
 
-    if (digitSum(p, digest) != target) {
-        return .Nothing;
-    }
-
-    let shortBuf: word = scratch.shortBuf;
-    let cursor: word = TweakHash.prepareWots(p, scratch, otsBase);
-    let rem: word = normalizeDigits(p, digest);
-    let sigPtr: word = wots.chains;
-    let chain: word = 0;
-    while (chain < chains) {
-        let value: word = mload(sigPtr);
-        let step: word = shr(256 - bits, rem);
-        rem = shl(bits, rem);
-        if (step < last) {
-            let chainState: word = TweakHash.prepareChain(p, shortBuf, otsBase, chain);
-            for (; true;) {
-                value = TweakHash.stepChain(p, shortBuf, chainState, step, value);
-                step = step + 1;
-                if (step == last) {
-                    break;
+    if (digitSum(p, digest) == target) {
+        let shortBuf: word = scratch.shortBuf;
+        let cursor: word = TweakHash.prepareWots(p, scratch, otsBase);
+        let rem: word = normalizeDigits(p, digest);
+        let sigPtr: word = wots.chains;
+        let chain: word = 0;
+        while (chain < chains) {
+            let value: word = mload(sigPtr);
+            let step: word = shr(256 - bits, rem);
+            rem = shl(bits, rem);
+            if (step < last) {
+                let chainState: word = TweakHash.prepareChain(p, shortBuf, chain);
+                for (; true;) {
+                    value = TweakHash.stepChain(p, shortBuf, chainState, step, value);
+                    step = step + 1;
+                    if (step == last) {
+                        break;
+                    }
                 }
             }
+            mstore(cursor, value);
+            cursor = cursor + width;
+            sigPtr = sigPtr + width;
+            chain = chain + 1;
         }
-        mstore(cursor, value);
-        cursor = cursor + width;
-        sigPtr = sigPtr + width;
-        chain = chain + 1;
+        return .Just(keccak256(scratch.leafBuf, width + addrLen + chains * width));
     }
-    return .Just(keccak256(scratch.leafBuf, width + addrLen + chains * width));
+    return .Nothing;
 }
 
 function foldMerklePath<s>(
@@ -507,6 +510,7 @@ function walkHypertree<s>(
     let index: word = initialIndex;
     let layerPtr: word = layersStart;
     let layer: word = 0;
+    let ok: bool = true;
     while (layer < 3) {
         let height: word = layerHeight(p, layer);
         let leaf: word = index & mask(height);
@@ -514,23 +518,23 @@ function walkHypertree<s>(
         let opening: LayerOpening = parseLayerOpening(p, layerPtr, height);
         let otsBase: word = TweakHash.addressBase(p, layer, index, leaf, 0);
         let digest: word = TweakHash.hashWotsEncoding(p, shortBuf, otsBase, current, mload(opening.wots.counter));
-        let ok: bool = true;
         match (recoverWotsLeaf(p, scratch, otsBase, digest, opening.wots)) {
             case .Nothing {
                 ok = false;
+                break;
             }
             case .Just(leafNode) {
                 let treeBase: word = TweakHash.addressBase(p, layer, index, 0, 2);
                 current = foldMerklePath(p, shortBuf, treeBase, opening.path, leafNode, leaf);
             }
         }
-        if (!ok) {
-            return .Nothing;
-        }
         layerPtr = layerPtr + wotsLen + height * width;
         layer = layer + 1;
     }
-    return .Just(current);
+    if (ok) {
+        return .Just(current);
+    }
+    return .Nothing;
 }
 
 // --- Input and signature parsing ---
@@ -563,12 +567,12 @@ function parseVerifiedInput<s>(
     message: memory<bytes>,
     signature: memory<bytes>
 ) returns (Maybe<VerifiedInput>) where s: SchemeParams, s: TweakHash {
-    if (MemorySize.len(key) != keyLength(p) || MemorySize.len(message) != SchemeParams.messageLength(p)
-        || MemorySize.len(signature) != signatureLength(p)) {
-        return .Nothing;
+    if (MemorySize.len(key) == keyLength(p) && MemorySize.len(message) == SchemeParams.messageLength(p)
+        && MemorySize.len(signature) == signatureLength(p)) {
+        let pk: PublicKey = TweakHash.parsePublicKey(p, MemoryPointer.ptr(key));
+        return .Just(VerifiedInput(pk, MemoryPointer.ptr(message), MemoryPointer.ptr(signature)));
     }
-    let pk: PublicKey = TweakHash.parsePublicKey(p, MemoryPointer.ptr(key));
-    return .Just(VerifiedInput(pk, MemoryPointer.ptr(message), MemoryPointer.ptr(signature)));
+    return .Nothing;
 }
 
 // --- Unified generic verifier serving leanXMSS and both leanSPHINCS schemes ---

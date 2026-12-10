@@ -85,8 +85,8 @@ impl TweakHash<ToyXmss> {
     function prepareWots(p: Proxy<ToyXmss>, scratch: Scratch, otsBase: word) returns (word) {
         return TweakHash.prepareWots(@Xmss, scratch, otsBase);
     }
-    function prepareChain(p: Proxy<ToyXmss>, shortBuf: word, otsBase: word, chain: word) returns (word) {
-        return TweakHash.prepareChain(@Xmss, shortBuf, otsBase, chain);
+    function prepareChain(p: Proxy<ToyXmss>, shortBuf: word, chain: word) returns (word) {
+        return TweakHash.prepareChain(@Xmss, shortBuf, chain);
     }
     function stepChain(p: Proxy<ToyXmss>, shortBuf: word, chainState: word, step: word, value: word) returns (word) {
         return TweakHash.stepChain(@Xmss, shortBuf, chainState, step, value);

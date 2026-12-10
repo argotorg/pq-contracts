@@ -118,13 +118,15 @@ impl TweakHash<Eip8141> {
     }
 
     function prepareWots(p: Proxy<Eip8141>, scratch: Scratch, otsBase: word) returns (word) {
+        // Seed WOTS_PK in leafBuf and invariant WOTS_HASH prefix in shortBuf once.
         mstore(scratch.leafBuf + 16, otsBase | shl(96, 1));
+        mstore(scratch.shortBuf + 16, otsBase);
         return scratch.leafBuf + 48;
     }
 
-    function prepareChain(p: Proxy<Eip8141>, shortBuf: word, otsBase: word, chain: word) returns (word) {
-        // ADRS[0..32] sits at shortBuf[16..48]; write chain word once and clear word3.
-        mstore(shortBuf + 16, otsBase | shl(32, chain));
+    function prepareChain(p: Proxy<Eip8141>, shortBuf: word, chain: word) returns (word) {
+        // Byte 43 is the low byte of word2 (chain < 64); bytes 16..42 and 44..46 stay intact.
+        mstore8(shortBuf + 43, chain);
         return shortBuf + 47;
     }
 
@@ -254,13 +256,15 @@ impl TweakHash<NewDesign> {
     }
 
     function prepareWots(p: Proxy<NewDesign>, scratch: Scratch, otsBase: word) returns (word) {
+        // Seed WOTS_PK in leafBuf and invariant WOTS_HASH prefix in shortBuf once.
         mstore(scratch.leafBuf + 18, otsBase | shl(176, 1));
+        mstore(scratch.shortBuf + 18, otsBase);
         return scratch.leafBuf + 40;
     }
 
-    function prepareChain(p: Proxy<NewDesign>, shortBuf: word, otsBase: word, chain: word) returns (word) {
-        // ADRSc[0..22] sits at shortBuf[18..40]; write chain word once and clear word3.
-        mstore(shortBuf + 18, otsBase | shl(112, chain));
+    function prepareChain(p: Proxy<NewDesign>, shortBuf: word, chain: word) returns (word) {
+        // Byte 35 is the low byte of word2 (chain < 36); bytes 18..34 and 36..38 stay intact.
+        mstore8(shortBuf + 35, chain);
         return shortBuf + 39;
     }
 
