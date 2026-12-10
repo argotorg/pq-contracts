@@ -1,51 +1,78 @@
 //! The newer 18-byte-node leanSPHINCS design.
 
 use core::MemSpan
-use ingot::{lean_sphincs, primitives::Preimage}
-use ingot::lean_sphincs::SphincsParams
+use ingot::lean_sphincs::{self, SphincsParams}
+use ingot::primitives::{ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
 
-// Spec.lean FRAME: BE16(40) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
-const FRAME_LEN: usize = 42
-const FRAME_FIRST: u256 = 0x00286c65616e535048494e43533a6e31383a68352e352e31383a6b3136613130
-const FRAME_LAST: u256 = 0x77313676333654333430 << 176
+// Compile-time FIPS 205 pure domain frame:
+// 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
+// Split at 30 + 10 bytes because Fe `String<N>` holds at most 32 bytes.
+const CONTEXT_HEAD: String<30> = "leanSPHINCS:n18:h5.5.18:k16a10"
+const CONTEXT_TAIL: String<10> = "w16v36T340"
+const CONTEXT_LEN: usize = 30 + 10
+const FRAME_LEN: usize = 2 + CONTEXT_LEN
+const FRAME_FIRST: u256 = ((CONTEXT_LEN as u256) << 240) | (CONTEXT_HEAD as u256)
+const FRAME_LAST: u256 = (CONTEXT_TAIL as u256) << 176
 
 pub(ingot) struct Parameters {}
 
+impl Parameters {
+    pub(ingot) const N: usize = <Self as SphincsParams>::Wots::N
+    pub(ingot) const CHAINS: usize = <Self as SphincsParams>::Wots::CHAINS
+}
+
 impl SphincsParams for Parameters {
-    // Newer specification §§A.1–A.3 and Scheme/Spec.lean.
-    const N: usize = 18
+    // Newer specification §§A.1-A.3 and Scheme/Spec.lean.
+    type Wots = WotsSpec<18, 4, 340, false>
     const MESSAGE_LEN: usize = 36
     const ADDRESS_LEN: usize = 22
     const FORS_TREES: usize = 16
     const FORS_HEIGHT: usize = 10
-    const DIGIT_BITS: usize = 4
-    const TARGET_SUM: usize = 340
     const LAYER_HEIGHTS: [usize; 3] = [5, 5, 18]
-    const H_MSG_INPUT_LEN: usize = 3 * Self::N + FRAME_LEN + Self::MESSAGE_LEN
+    const H_MSG_INPUT_LEN: usize = 3 * Self::Wots::N + FRAME_LEN + Self::MESSAGE_LEN
     const EXPECTED_SIGNATURE_LEN: usize = 5646
     const EXPECTED_CALLS: usize = 812
     const EXPECTED_PERMUTATIONS: usize = 829
 
-    fn address(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32, _ word2: u32, _ word3: u32) -> u256 {
-        ((layer as u256) << 248) | ((tree as u256) << 184) | ((tag as u256) << 176)
-            | ((keypair as u256) << 144) | ((word2 as u256) << 112) | ((word3 as u256) << 80)
+    #[inline(always)]
+    fn address_base(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32) -> u256 {
+        ((layer as u256) << 248)
+            | ((tree as u256) << 184)
+            | ((tag as u256) << 176)
+            | ((keypair as u256) << 144)
     }
 
-    fn hash_msg(_ work: mut Preimage, _ randomizer: u256, _ seed: u256, _ root: u256, _ message: MemSpan) -> (u256, u256) {
-        work.reset()
-        work.word(randomizer, Self::N)
-        work.word(seed, Self::N)
-        work.word(root, Self::N)
-        work.word(FRAME_FIRST, 32)
-        work.word(FRAME_LAST, FRAME_LEN - 32)
-        work.append(message)
-        (work.hash(), 0)
+    #[inline(always)]
+    fn hash_msg<M: ByteSlice>(
+        _ randomizer: Digest<18>,
+        _ seed: Digest<18>,
+        _ root: Digest<18>,
+        _ message: M,
+    ) -> (u256, u256)
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset: 0, randomizer.raw)
+        work.write_word(offset: 18, seed.raw)
+        work.write_word(offset: 36, root.raw)
+        work.write_word(offset: 54, FRAME_FIRST)
+        work.write_word(offset: 86, FRAME_LAST)
+        work.write_word(offset: 96, message.read_word_prefix(0, 32))
+        work.write_word(offset: 128, message.read_word_prefix(32, 4))
+        (work.keccak(Self::H_MSG_INPUT_LEN), 0)
     }
 }
 
 pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
+
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+    _ public_key: K,
+    _ message: M,
+    _ signature: S,
+) -> bool {
+    lean_sphincs::verify_with<Parameters, K, M, S>(public_key, message, signature)
+}
 
 pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
     lean_sphincs::verify<Parameters>(public_key, message, signature)
