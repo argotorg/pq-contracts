@@ -17,6 +17,7 @@ use ingot::primitives::{
     read_cursor_digest,
     read_slice_digest,
     wots_complete,
+    write_ordered_pair,
 }
 
 // Address tags shared by both designs (primary spec §I.3, newer spec §A.3).
@@ -197,8 +198,9 @@ impl<S: SphincsParams> NodeStep<S::Wots::N> for Domain<S> {
         self,
         height: usize,
         index: u64,
-        left: Digest<S::Wots::N>,
-        right: Digest<S::Wots::N>,
+        node: Digest<S::Wots::N>,
+        sibling: Digest<S::Wots::N>,
+        right_child: bool,
     ) -> Digest<S::Wots::N>
         uses (work: mut WorkBuf)
     {
@@ -207,8 +209,7 @@ impl<S: SphincsParams> NodeStep<S::Wots::N> for Domain<S> {
         // `right` immediately overwrite the slack bytes from `PREFIX` onward.
         work.write_byte(offset: S::PREFIX - 5, value: height.downcast_truncate())
         work.write_word(offset: S::PREFIX - 4, value: (index as u256) << 224)
-        work.write_word(offset: S::PREFIX, value: left.raw)
-        work.write_word(offset: S::PREFIX + S::Wots::N, value: right.raw)
+        write_ordered_pair<S::Wots::N>(offset: S::PREFIX, node, sibling, right_child)
         Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::TWO_NODE_INPUT))
     }
 }

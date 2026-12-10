@@ -12,6 +12,7 @@ use ingot::primitives::{
     permutations,
     wots_complete,
     wots_digit_sum,
+    write_ordered_pair,
     xmss_address,
 }
 
@@ -48,8 +49,9 @@ impl NodeStep<16> for TestDomain {
         self,
         height: usize,
         index: u64,
-        left: Digest<16>,
-        right: Digest<16>,
+        node: Digest<16>,
+        sibling: Digest<16>,
+        right_child: bool,
     ) -> Digest<16>
         uses (work: mut WorkBuf)
     {
@@ -62,8 +64,7 @@ impl NodeStep<16> for TestDomain {
                 low: index.downcast_unchecked(),
             ),
         )
-        work.write_word(offset: 32, value: left.raw)
-        work.write_word(offset: 48, value: right.raw)
+        write_ordered_pair<16>(offset: 32, node, sibling, right_child)
         Digest<16>::from_raw(raw: work.keccak(len: 64))
     }
 }

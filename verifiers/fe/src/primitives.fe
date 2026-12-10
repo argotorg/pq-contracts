@@ -370,10 +370,30 @@ pub(ingot) trait NodeStep<const N: usize> {
         self,
         height: usize,
         index: u64,
-        left: Digest<N>,
-        right: Digest<N>,
+        node: Digest<N>,
+        sibling: Digest<N>,
+        right_child: bool,
     ) -> Digest<N>
         uses (work: mut WorkBuf)
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn write_ordered_pair<const N: usize>(
+    offset: usize,
+    node: Digest<N>,
+    sibling: Digest<N>,
+    right_child: bool,
+)
+    uses (work: mut WorkBuf)
+{
+    if right_child {
+        work.write_word(offset, value: sibling.raw)
+        work.write_word(offset: offset + N, value: node.raw)
+    } else {
+        work.write_word(offset, value: node.raw)
+        work.write_word(offset: offset + N, value: sibling.raw)
+    }
 }
 
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
@@ -445,10 +465,10 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     var level: usize = 0
     while level < height {
         let sibling = read_cursor_digest<N, C>(cursor: signature)
-        let (left, right) = if (index & 1) != 0 { (sibling, node) } else { (node, sibling) }
+        let right_child = (index & 1) != 0
         level += 1
         index >>= 1
-        node = domain.node_hash(height: level, index, left, right)
+        node = domain.node_hash(height: level, index, node, sibling, right_child)
         signature = signature.advance(delta: N)
     }
     node

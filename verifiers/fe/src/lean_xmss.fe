@@ -19,6 +19,7 @@ use ingot::primitives::{
     read_cursor_digest,
     read_slice_digest,
     wots_complete,
+    write_ordered_pair,
 }
 
 // Address tag assignments (spec §A.4).
@@ -129,8 +130,9 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
         self,
         height: usize,
         index: u64,
-        left: Digest<X::Wots::N>,
-        right: Digest<X::Wots::N>,
+        node: Digest<X::Wots::N>,
+        sibling: Digest<X::Wots::N>,
+        right_child: bool,
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
@@ -142,8 +144,7 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
         work.write_byte(offset: X::Wots::N + 2, value: (idx32 >> 16).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 3, value: (idx32 >> 24).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 4, value: height.downcast_truncate())
-        work.write_word(offset: X::PREFIX_LEN, value: left.raw)
-        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: right.raw)
+        write_ordered_pair<X::Wots::N>(offset: X::PREFIX_LEN, node, sibling, right_child)
         Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
