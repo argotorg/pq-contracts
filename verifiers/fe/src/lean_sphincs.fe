@@ -1,0 +1,219 @@
+//! Shared leanSPHINCS verifier (parametric design §II.1–II.4).
+
+use core::{MemSpan, Option}
+use ingot::primitives::{ChainHash, NodeHash, Preimage, WotsCode, path_fold, permutations, read_prefix, wots_leaf}
+
+// Address tags shared by both designs (primary spec §I.3, newer spec §A.3).
+const WOTS_HASH: u32 = 0
+const WOTS_PK: u32 = 1
+const TREE: u32 = 2
+const FORS_TREE: u32 = 3
+const FORS_ROOTS: u32 = 4
+const WOTS_ENC: u32 = 7
+
+const fn byte_count(_ bits: usize) -> usize { (bits + 7) / 8 }
+const fn max(_ a: usize, _ b: usize) -> usize { if a > b { a } else { b } }
+const fn check(_ condition: bool) -> u8 { 1 / (if condition { 1 } else { 0 }) }
+
+pub(ingot) trait SphincsParams {
+    const N: usize
+    const MESSAGE_LEN: usize
+    const ADDRESS_LEN: usize
+    const FORS_TREES: usize
+    const FORS_HEIGHT: usize
+    const DIGIT_BITS: usize
+    const TARGET_SUM: usize
+    const LAYER_HEIGHTS: [usize; 3]
+    const H_MSG_INPUT_LEN: usize
+    const EXPECTED_SIGNATURE_LEN: usize
+    const EXPECTED_CALLS: usize
+    const EXPECTED_PERMUTATIONS: usize
+
+    const LAYERS: usize = 3
+    const COUNTER_LEN: usize = 4
+    const CHAIN_LEN: usize = 1 << Self::DIGIT_BITS
+    const CHAINS: usize = 8 * Self::N / Self::DIGIT_BITS
+    const CHAIN_STEPS: usize = Self::CHAINS * (Self::CHAIN_LEN - 1) - Self::TARGET_SUM
+    const HEIGHT: usize = Self::LAYER_HEIGHTS[0] + Self::LAYER_HEIGHTS[1] + Self::LAYER_HEIGHTS[2]
+    const BOTTOM_HEIGHT: usize = Self::LAYER_HEIGHTS[0]
+    const TREE_BITS: usize = Self::HEIGHT - Self::BOTTOM_HEIGHT
+    const FORS_DIGEST_BYTES: usize = byte_count(Self::FORS_TREES * Self::FORS_HEIGHT)
+    const TREE_BYTES: usize = byte_count(Self::TREE_BITS)
+    const LEAF_BYTES: usize = byte_count(Self::BOTTOM_HEIGHT)
+    const DIGEST_BYTES: usize = Self::FORS_DIGEST_BYTES + Self::TREE_BYTES + Self::LEAF_BYTES
+    const DIGEST_CALLS: usize = (Self::DIGEST_BYTES + 31) / 32
+    const PUBLIC_KEY_LEN: usize = 2 * Self::N
+    const FORS_OPENING_LEN: usize = (Self::FORS_HEIGHT + 1) * Self::N
+    const FORS_LEN: usize = Self::FORS_TREES * Self::FORS_OPENING_LEN
+    const LAYERS_OFFSET: usize = Self::N + Self::FORS_LEN
+    const WOTS_LEN: usize = Self::COUNTER_LEN + Self::CHAINS * Self::N
+    const SIGNATURE_LEN: usize = Self::LAYERS_OFFSET + Self::LAYERS * Self::WOTS_LEN + Self::HEIGHT * Self::N
+
+    const PREFIX: usize = Self::N + Self::ADDRESS_LEN
+    const ONE_NODE_INPUT: usize = Self::PREFIX + Self::N
+    const TWO_NODE_INPUT: usize = Self::PREFIX + 2 * Self::N
+    const ENCODING_INPUT: usize = Self::ONE_NODE_INPUT + Self::COUNTER_LEN
+    const WOTS_PK_INPUT: usize = Self::PREFIX + Self::CHAINS * Self::N
+    const FORS_ROOTS_INPUT: usize = Self::PREFIX + Self::FORS_TREES * Self::N
+    const WORK_CAPACITY: usize = max(Self::H_MSG_INPUT_LEN, max(Self::TWO_NODE_INPUT, Self::ENCODING_INPUT))
+    const COMPRESSION_CAPACITY: usize = max(Self::WOTS_PK_INPUT, Self::FORS_ROOTS_INPUT)
+
+    const VERIFY_CALLS: usize = Self::DIGEST_CALLS + Self::FORS_TREES * (1 + Self::FORS_HEIGHT) + 1
+        + Self::LAYERS * (2 + Self::CHAIN_STEPS) + Self::HEIGHT
+    const VERIFY_PERMUTATIONS: usize = Self::DIGEST_CALLS * permutations(Self::H_MSG_INPUT_LEN)
+        + Self::FORS_TREES * (permutations(Self::ONE_NODE_INPUT) + Self::FORS_HEIGHT * permutations(Self::TWO_NODE_INPUT))
+        + permutations(Self::FORS_ROOTS_INPUT)
+        + Self::LAYERS * (permutations(Self::ENCODING_INPUT) + Self::CHAIN_STEPS * permutations(Self::ONE_NODE_INPUT)
+            + permutations(Self::WOTS_PK_INPUT))
+        + Self::HEIGHT * permutations(Self::TWO_NODE_INPUT)
+
+    const VALID: u8 = check(Self::N > 0 && Self::N <= 32 && Self::PUBLIC_KEY_LEN == 2 * Self::N) *
+          check(Self::ADDRESS_LEN > 0 && Self::ADDRESS_LEN <= 32 && Self::MESSAGE_LEN > 0 && Self::COUNTER_LEN == 4) *
+          check(Self::DIGIT_BITS == 1 || Self::DIGIT_BITS == 2 || Self::DIGIT_BITS == 4 || Self::DIGIT_BITS == 8) *
+          check(Self::DIGIT_BITS * Self::CHAINS == 8 * Self::N && Self::CHAIN_LEN == 1 << Self::DIGIT_BITS) *
+          check(Self::TARGET_SUM > 0 && Self::TARGET_SUM < Self::CHAINS * (Self::CHAIN_LEN - 1)) *
+          check(Self::LAYERS == 3 && Self::HEIGHT <= 64
+            && Self::HEIGHT == Self::LAYER_HEIGHTS[0] + Self::LAYER_HEIGHTS[1] + Self::LAYER_HEIGHTS[2]
+            && Self::LAYER_HEIGHTS[0] > 0 && Self::LAYER_HEIGHTS[0] <= 32
+            && Self::LAYER_HEIGHTS[1] > 0 && Self::LAYER_HEIGHTS[1] <= 32
+            && Self::LAYER_HEIGHTS[2] > 0 && Self::LAYER_HEIGHTS[2] <= 32) *
+          check(Self::FORS_TREES > 0 && Self::FORS_HEIGHT > 0 && Self::FORS_HEIGHT <= 16
+            && Self::FORS_TREES <= 0xffffffff >> Self::FORS_HEIGHT) *
+          check(Self::TREE_BYTES <= 8 && Self::LEAF_BYTES <= 4
+            && Self::FORS_DIGEST_BYTES == byte_count(Self::FORS_TREES * Self::FORS_HEIGHT)
+            && Self::TREE_BYTES == byte_count(Self::HEIGHT - Self::BOTTOM_HEIGHT)
+            && Self::LEAF_BYTES == byte_count(Self::BOTTOM_HEIGHT)
+            && Self::DIGEST_BYTES == Self::FORS_DIGEST_BYTES + Self::TREE_BYTES + Self::LEAF_BYTES
+            && Self::DIGEST_BYTES <= 32 * Self::DIGEST_CALLS && Self::DIGEST_CALLS <= 2) *
+          check(Self::FORS_OPENING_LEN == (Self::FORS_HEIGHT + 1) * Self::N
+            && Self::FORS_LEN == Self::FORS_TREES * Self::FORS_OPENING_LEN
+            && Self::LAYERS_OFFSET == Self::N + Self::FORS_LEN
+            && Self::WOTS_LEN == Self::COUNTER_LEN + Self::CHAINS * Self::N
+            && Self::SIGNATURE_LEN == Self::LAYERS_OFFSET + Self::LAYERS * Self::WOTS_LEN + Self::HEIGHT * Self::N) *
+          check(Self::SIGNATURE_LEN == Self::EXPECTED_SIGNATURE_LEN
+            && Self::VERIFY_CALLS == Self::EXPECTED_CALLS
+            && Self::VERIFY_PERMUTATIONS == Self::EXPECTED_PERMUTATIONS)
+
+    /// Left-align the scheme's address and zero-pad it to a word.
+    fn address(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32, _ word2: u32, _ word3: u32) -> u256
+    /// The digest blocks in wire order, zero-filling the unused second block.
+    fn hash_msg(_ work: mut Preimage, _ randomizer: u256, _ seed: u256, _ root: u256, _ message: MemSpan) -> (u256, u256)
+}
+
+struct Domain<S: SphincsParams> { seed: u256, layer: u32, tree: u64, keypair: u32 }
+
+impl<S: SphincsParams> Domain<S> {
+    #[inline(always)]
+    fn begin(self, _ work: mut Preimage, _ tag: u32, _ word2: u32, _ word3: u32) {
+        work.begin(self.seed, S::N, S::address(self.layer, self.tree, tag, self.keypair, word2, word3), S::ADDRESS_LEN)
+    }
+}
+
+impl<S: SphincsParams> ChainHash for Domain<S> {
+    fn step_hash(self, _ work: mut Preimage, _ chain: usize, _ from: usize, _ value: u256) -> u256 {
+        self.begin(mut work, WOTS_HASH, chain.downcast_unchecked(), from.downcast_unchecked())
+        work.word(value, S::N)
+        work.digest(S::N)
+    }
+}
+
+struct TreeDomain<S: SphincsParams> { domain: Domain<S>, tag: u32 }
+
+impl<S: SphincsParams> NodeHash for TreeDomain<S> {
+    fn node_hash(self, _ work: mut Preimage, _ height: usize, _ index: u64, _ left: u256, _ right: u256) -> u256 {
+        self.domain.begin(mut work, self.tag, height.downcast_unchecked(), index.downcast_unchecked())
+        work.word(left, S::N)
+        work.word(right, S::N)
+        work.digest(S::N)
+    }
+}
+
+fn low_mask(_ bits: usize) -> u64 {
+    let shift: u64 = (64 - bits).downcast_unchecked()
+    !(0 as u64) >> shift
+}
+
+// Read an MSB-first field of 1–64 bits from the two Keccak blocks.
+fn digest_bits(_ digest: (u256, u256), _ offset: usize, _ width: usize) -> u64 {
+    let end = offset + width
+    let value = if end <= 256 {
+        digest.0 >> (256 - end) as u256
+    } else if offset >= 256 {
+        digest.1 >> (512 - end) as u256
+    } else {
+        (digest.0 << (end - 256) as u256) | (digest.1 >> (512 - end) as u256)
+    }
+    let low: u64 = value.downcast_truncate()
+    low & low_mask(width)
+}
+
+fn recover_fors<S: SphincsParams>(
+    _ seed: u256, _ tree: u64, _ leaf: u32, _ digest: (u256, u256), _ signature: MemSpan,
+    _ work: mut Preimage, _ compression: mut Preimage,
+) -> u256 {
+    let domain = Domain<S> { seed, layer: 0, tree, keypair: leaf }
+    let node_domain = TreeDomain<S> { domain: Domain<S> { seed, layer: 0, tree, keypair: leaf }, tag: FORS_TREE }
+    domain.begin(mut compression, FORS_ROOTS, 0, 0)
+    for opening in 0..S::FORS_TREES {
+        let tree_number: u64 = opening.downcast_unchecked()
+        let height: u64 = S::FORS_HEIGHT.downcast_unchecked()
+        let index = (tree_number << height)
+            | digest_bits(digest, opening * S::FORS_HEIGHT, S::FORS_HEIGHT)
+        let offset = opening * S::FORS_OPENING_LEN
+        domain.begin(mut work, FORS_TREE, 0, index.downcast_unchecked())
+        work.word(read_prefix(signature, offset, S::N), S::N)
+        let start = work.digest(S::N)
+        let path = signature.slice(offset: offset + S::N, len: S::FORS_HEIGHT * S::N)
+        // The high bits select the FORS tree. Shifting this combined index
+        // gives the address's global parent index while preserving child order.
+        let root = path_fold(node_domain, mut work, S::N, start, index, S::FORS_HEIGHT, path)
+        compression.word(root, S::N)
+    }
+    compression.digest(S::N)
+}
+
+pub(ingot) fn verify<S: SphincsParams>(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
+    core::assert(S::VALID == 1)
+    if public_key.len() != S::PUBLIC_KEY_LEN || message.len() != S::MESSAGE_LEN || signature.len() != S::SIGNATURE_LEN {
+        return false
+    }
+    let seed = read_prefix(public_key, 0, S::N)
+    let root = read_prefix(public_key, S::N, S::N)
+    let randomizer = read_prefix(signature, 0, S::N)
+    var work = Preimage::new(S::WORK_CAPACITY)
+    var compression = Preimage::new(S::COMPRESSION_CAPACITY)
+    let digest = S::hash_msg(mut work, randomizer, seed, root, message)
+    let tree = digest_bits(digest, 8 * S::FORS_DIGEST_BYTES, 8 * S::TREE_BYTES) & low_mask(S::TREE_BITS)
+    let leaf = digest_bits(digest, 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES), 8 * S::LEAF_BYTES) & low_mask(S::BOTTOM_HEIGHT)
+    let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
+    var index = (tree << bottom_height) | leaf
+    let fors = signature.slice(offset: S::N, len: S::FORS_LEN)
+    var current = recover_fors<S>(seed, tree, leaf.downcast_unchecked(), digest, fors, mut work, mut compression)
+
+    let code = WotsCode { width: S::N, bits: S::DIGIT_BITS, count: S::CHAINS, target_sum: S::TARGET_SUM, least_first: false }
+    var offset = S::LAYERS_OFFSET
+    for layer in 0..S::LAYERS {
+        let height = S::LAYER_HEIGHTS[layer]
+        let leaf = index & low_mask(height)
+        let shift: u64 = height.downcast_unchecked()
+        index >>= shift
+        let layer: u32 = layer.downcast_unchecked()
+        let domain = Domain<S> { seed, layer, tree: index, keypair: leaf.downcast_unchecked() }
+        domain.begin(mut work, WOTS_ENC, 0, 0)
+        work.word(current, S::N)
+        work.word(read_prefix(signature, offset, S::COUNTER_LEN), S::COUNTER_LEN)
+        let encoding = work.digest(S::N)
+        let chains = signature.slice(offset: offset + S::COUNTER_LEN, len: S::CHAINS * S::N)
+        domain.begin(mut compression, WOTS_PK, 0, 0)
+        let Option::Some(node) = wots_leaf(code, encoding, chains, domain, mut work, mut compression) else {
+            return false
+        }
+
+        offset += S::WOTS_LEN
+        let path = signature.slice(offset: offset, len: height * S::N)
+        let tree = TreeDomain<S> { domain: Domain<S> { seed, layer, tree: index, keypair: 0 }, tag: TREE }
+        current = path_fold(tree, mut work, S::N, node, leaf, height, path)
+        offset += height * S::N
+    }
+    current == root
+}

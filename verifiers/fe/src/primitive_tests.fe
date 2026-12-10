@@ -1,0 +1,56 @@
+use core::{MemBuffer, Option}
+use ingot::primitives::{ChainHash, NodeHash, Preimage, WotsCode, path_fold, permutations, wots_leaf, xmss_address}
+
+const SEED: u256 = 0x0102030405060708090a0b0c0d0e0f10 << 128
+const VALUE: u256 = 0x09090909090909090909090909090909 << 128
+
+struct TestDomain {}
+impl ChainHash for TestDomain {
+    fn step_hash(self, _ work: mut Preimage, _ chain: usize, _ from: usize, _ value: u256) -> u256 {
+        work.begin(SEED, 16, xmss_address(1, from.downcast_unchecked(), 0, 5), 16)
+        work.word(value, 16)
+        work.word((chain as u256) << 248, 16)
+        work.digest(16)
+    }
+}
+
+impl NodeHash for TestDomain {
+    fn node_hash(self, _ work: mut Preimage, _ height: usize, _ index: u64, _ left: u256, _ right: u256) -> u256 {
+        work.begin(SEED, 16, xmss_address(3, 0, height.downcast_unchecked(), index.downcast_unchecked()), 16)
+        work.word(left, 16)
+        work.word(right, 16)
+        work.digest(16)
+    }
+}
+
+#[test]
+fn hashsig_primitives_match_spec_preimages() {
+    // The first address is the reference crate's address_layout test case.
+    let address = xmss_address(3, 5, 0x12, 0x89abcdef)
+    core::assert(address == 0xefcdab89120000a3 << 192)
+    var work = Preimage::new(80)
+    work.begin(SEED, 16, address, 16)
+    work.word(VALUE, 16)
+    // Keccak over the §A.4 byte layout, computed with cast keccak.
+    core::assert(work.digest(16) == 0xed20346467dae8ac42f128caa28a1253 << 128)
+    core::assert(work.digest(18) == 0xed20346467dae8ac42f128caa28a1253fedd << 112)
+    core::assert(permutations(135) == 1 && permutations(136) == 2)
+
+    var input = MemBuffer::new(32)
+    input.write_word(offset: 0, value: VALUE | (VALUE >> 128))
+    var compression = Preimage::new(64)
+    compression.begin(SEED, 16, xmss_address(2, 0, 0, 5), 16)
+    let code = WotsCode { width: 16, bits: 2, count: 2, target_sum: 4, least_first: false }
+    // Digits 3 and 1. Only the second chain moves, through positions 1 and 2.
+    let Option::Some(leaf) = wots_leaf(code, 0xd0 << 248, input.span(), TestDomain {}, mut work, mut compression) else { core::panic() }
+    core::assert(leaf == 0x845a017a1f89c4c90a30d9cd6cbfedbf << 128)
+    let Option::None = wots_leaf(code, 0xc0 << 248, input.span(), TestDomain {}, mut work, mut compression) else { core::panic() }
+    let little = WotsCode { width: 16, bits: 2, count: 2, target_sum: 4, least_first: true }
+    core::assert(little.sum(0x0d << 248) == 4 && little.sum(0xd0 << 248) == 0)
+    core::assert(code.sum(0x0d << 248) == 0)
+
+    input.write_word(offset: 0, value: VALUE >> 128)
+    // At leaf index 3, both siblings precede the computed node.
+    let root = path_fold(TestDomain {}, mut work, 16, VALUE, 3, 2, input.span())
+    core::assert(root == 0xc638783a03069baf199ad544875427b8 << 128)
+}

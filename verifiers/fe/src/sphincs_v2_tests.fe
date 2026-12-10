@@ -1,0 +1,96 @@
+use core::{MemBuffer, MemSpan}
+use ingot::lean_sphincs::SphincsParams
+use ingot::sphincs_v2::{Parameters, verify}
+use ingot::sphincs_v2_vectors::{SPHINCS_V2_CASES, sphincs_v2_case}
+
+const SOLIDITY_ACCEPTS: usize = 4
+const LEAN_STANDARD: usize = 25
+const LEAN_HIGH_INDEX: usize = 26
+
+#[test]
+fn sphincs_v2_matches_all_known_answers() {
+    // §A.3: layer, 64-bit tree, tag and three 32-bit address fields.
+    core::assert(Parameters::address(2, 0x0123456789abcdef, 3, 4, 5, 6)
+        == 0x020123456789abcdef03000000040000000500000006 << 80)
+
+    var accepted: usize = 0
+    var rejected: usize = 0
+    for index in 0..SPHINCS_V2_CASES {
+        let (key, message, signature, expected) = sphincs_v2_case(index)
+        core::assert(verify(key.span(), message.span(), signature.span()) == expected)
+        if expected { accepted += 1 } else { rejected += 1 }
+    }
+    core::assert(accepted == 6 && rejected == 23)
+
+    for index in 0..SOLIDITY_ACCEPTS {
+        let (key, message, signature, _) = sphincs_v2_case(index)
+        check_mutations(key.span(), message.span(), signature.span())
+    }
+    let (key, message, signature, _) = sphincs_v2_case(LEAN_STANDARD)
+    var reversed = MemBuffer::new(message.len())
+    for i in 0..message.len() { reversed[i] = message.span()[message.len() - 1 - i] }
+    core::assert(!verify(key.span(), reversed.span(), signature.span()))
+    var changed = MemBuffer::try_from_span(signature.span()).unwrap()
+    reject_signature_flip(key.span(), message.span(), mut changed, signature.len() - 1, 1)
+
+    let (key, message, signature, _) = sphincs_v2_case(LEAN_HIGH_INDEX)
+    check_lengths(key.span(), message.span(), signature.span())
+}
+
+fn check_mutations(_ key: MemSpan, _ message: MemSpan, _ signature: MemSpan) {
+    var changed_key = MemBuffer::try_from_span(key).unwrap()
+    var changed_message = MemBuffer::try_from_span(message).unwrap()
+    for index in 0..key.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_key[index] ^= mask
+            core::assert(!verify(changed_key.span(), message, signature))
+            changed_key[index] ^= mask
+        }
+    }
+    for index in 0..message.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_message[index] ^= mask
+            core::assert(!verify(key, changed_message.span(), signature))
+            changed_message[index] ^= mask
+        }
+    }
+
+    var changed = MemBuffer::try_from_span(signature).unwrap()
+    for index in 0..signature.len() {
+        let shift: u8 = (index % 8).downcast_unchecked()
+        let mask: u8 = 1 << shift
+        reject_signature_flip(key, message, mut changed, index, mask)
+    }
+
+    var offset = Parameters::LAYERS_OFFSET
+    for layer in 0..Parameters::LAYERS {
+        for byte in 0..Parameters::COUNTER_LEN {
+            for bit in 0..8 {
+                let shift: u8 = bit.downcast_unchecked()
+                let mask: u8 = 1 << shift
+                reject_signature_flip(key, message, mut changed, offset + byte, mask)
+            }
+        }
+        offset += Parameters::WOTS_LEN + Parameters::LAYER_HEIGHTS[layer] * Parameters::N
+    }
+    check_lengths(key, message, signature)
+}
+
+fn reject_signature_flip(_ key: MemSpan, _ message: MemSpan, _ signature: mut MemBuffer, _ index: usize, _ mask: u8) {
+    signature[index] ^= mask
+    core::assert(!verify(key, message, signature.span()))
+    signature[index] ^= mask
+}
+
+fn check_lengths(_ key: MemSpan, _ message: MemSpan, _ signature: MemSpan) {
+    core::assert(!verify(key.head(key.len() - 1), message, signature))
+    core::assert(!verify(key, message.head(message.len() - 1), signature))
+    core::assert(!verify(key, message, signature.head(signature.len() - 1)))
+    var long = MemBuffer::new(signature.len() + 1)
+    long.copy_from(dest_offset: 0, signature)
+    core::assert(!verify(key, message, long.span()))
+}

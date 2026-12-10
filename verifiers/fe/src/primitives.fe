@@ -1,0 +1,146 @@
+//! Shared hash, WOTS+C and Merkle operations (parametric design §II.3).
+
+use core::{MemBuffer, MemSpan, Option}
+use core::num::swap_bytes
+use std::evm::crypto::keccak256
+
+// Values are left-aligned in a big-endian word. Truncation clears the suffix.
+#[inline(always)]
+pub(ingot) fn truncate(_ word: u256, _ len: usize) -> u256 {
+    let shift = ((32 - len) * 8) as u256
+    (word >> shift) << shift
+}
+
+#[inline(always)]
+pub(ingot) fn read_prefix(_ bytes: MemSpan, _ offset: usize, _ len: usize) -> u256 {
+    if len == 16 { return (bytes.read_be<u128>(offset) as u256) << 128 }
+    if len == 18 {
+        return ((bytes.read_be<u128>(offset) as u256) << 128)
+            | ((bytes.read_be<u16>(offset + 16) as u256) << 112)
+    }
+    var result: u256 = 0
+    for i in 0..len {
+        result |= (bytes[offset + i] as u256) << ((31 - i) * 8) as u256
+    }
+    result
+}
+
+/// An append-only preimage backed by reusable storage. Reserve a word beyond
+/// the logical capacity so a short append can use one word store.
+pub(ingot) struct Preimage { bytes: MemBuffer, len: usize }
+
+impl Preimage {
+    pub(ingot) fn new(_ capacity: usize) -> Self {
+        Self { bytes: MemBuffer::new(capacity + 32), len: 0 }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn word(mut self, _ value: u256, _ len: usize) {
+        self.bytes.write_word(offset: self.len, value)
+        self.len += len
+    }
+
+    pub(ingot) fn append(mut self, _ bytes: MemSpan) {
+        self.bytes.copy_from(dest_offset: self.len, bytes)
+        self.len += bytes.len()
+    }
+
+    #[inline(always)]
+    pub(ingot) fn begin(mut self, _ seed: u256, _ width: usize, _ address: u256, _ address_len: usize) {
+        self.len = 0
+        self.word(seed, width)
+        self.word(address, address_len)
+    }
+
+    #[inline(always)]
+    pub(ingot) fn hash(self) -> u256 {
+        keccak256(self.bytes.slice(offset: 0, len: self.len))
+    }
+
+    #[inline(always)]
+    pub(ingot) fn digest(self, _ width: usize) -> u256 { truncate(self.hash(), width) }
+
+    pub(ingot) fn reset(mut self) { self.len = 0 }
+
+    pub(ingot) fn replace_word(mut self, _ offset: usize, _ value: u256) {
+        self.bytes.write_word(offset, value)
+    }
+}
+
+// leanXMSS §A.4: LE32(lo) || LE24(hi) || (tag | step << 5) || zeroes.
+pub(ingot) fn xmss_address(_ tag: u8, _ step: u8, _ hi: u32, _ lo: u32) -> u256 {
+    let fields = (lo as u64) | (((hi & 0xffffff) as u64) << 32)
+        | (((tag | (step << 5)) as u64) << 56)
+    (swap_bytes(fields) as u256) << 192
+}
+
+pub(ingot) struct WotsCode {
+    pub(ingot) width: usize,
+    pub(ingot) bits: usize,
+    pub(ingot) count: usize,
+    pub(ingot) target_sum: usize,
+    pub(ingot) least_first: bool,
+}
+
+impl WotsCode {
+    fn digit(self, _ digest: u256, _ index: usize) -> usize {
+        let bit = index * self.bits
+        let shift = if self.least_first { 248 - (bit / 8) * 8 + bit % 8 } else { 256 - bit - self.bits }
+        let value: usize = (digest >> shift as u256).downcast_truncate()
+        value & ((1 << self.bits) - 1)
+    }
+
+    pub(ingot) fn sum(self, _ digest: u256) -> usize {
+        var sum: usize = 0
+        for index in 0..self.count { sum += self.digit(digest, index) }
+        sum
+    }
+}
+
+pub(ingot) trait ChainHash {
+    fn step_hash(self, _ work: mut Preimage, _ chain: usize, _ from: usize, _ value: u256) -> u256
+}
+
+/// The sum is checked before any chain work. Append each completed endpoint
+/// directly to the compression preimage in wire order.
+pub(ingot) fn wots_leaf<H: ChainHash>(
+    _ code: WotsCode, _ digest: u256, _ chains: MemSpan, _ domain: H,
+    _ work: mut Preimage, _ compression: mut Preimage,
+) -> Option<u256> {
+    if code.sum(digest) != code.target_sum { return Option::None }
+    let last = (1 << code.bits) - 1
+    for chain in 0..code.count {
+        var value = read_prefix(chains, chain * code.width, code.width)
+        for from in code.digit(digest, chain)..last {
+            value = domain.step_hash(mut work, chain, from, value)
+        }
+        compression.word(value, code.width)
+    }
+    Option::Some(compression.digest(code.width))
+}
+
+pub(ingot) trait NodeHash {
+    fn node_hash(self, _ work: mut Preimage, _ height: usize, _ index: u64, _ left: u256, _ right: u256) -> u256
+}
+
+pub(ingot) fn path_fold<H: NodeHash>(
+    _ domain: H, _ work: mut Preimage, _ width: usize, _ leaf: u256,
+    _ leaf_index: u64, _ height: usize, _ path: MemSpan,
+) -> u256 {
+    var node = leaf
+    var index = leaf_index
+    for level in 0..height {
+        let sibling = read_prefix(path, level * width, width)
+        let right_child = index & 1 == 1
+        index >>= 1
+        node = if right_child {
+            domain.node_hash(mut work, level + 1, index, sibling, node)
+        } else {
+            domain.node_hash(mut work, level + 1, index, node, sibling)
+        }
+    }
+    node
+}
+
+/// Keccak-256 has a 136-byte rate and adds a padding block at the boundary.
+pub(ingot) const fn permutations(_ bytes: usize) -> usize { bytes / 136 + 1 }

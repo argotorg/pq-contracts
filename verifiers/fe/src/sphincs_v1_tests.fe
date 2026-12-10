@@ -1,0 +1,53 @@
+use core::MemBuffer
+use ingot::sphincs_v1::{Parameters, verify}
+use ingot::lean_sphincs::SphincsParams
+use ingot::sphincs_v1_vectors::{SPHINCS_V1_CASES, sphincs_v1_case}
+
+#[test]
+fn sphincs_v1_matches_all_known_answers() {
+    core::assert(Parameters::address(2, 0x0123456789abcdef, 3, 4, 5, 6)
+        == 0x00000002000000000123456789abcdef00000003000000040000000500000006)
+    var accepted: usize = 0
+    var rejected: usize = 0
+    for index in 0..SPHINCS_V1_CASES {
+        let (key, message, signature, expected) = sphincs_v1_case(index)
+        core::assert(verify(key.span(), message.span(), signature.span()) == expected)
+        if expected { accepted += 1 } else { rejected += 1 }
+    }
+    core::assert(accepted == 4 && rejected == 23)
+
+    // Replay the Rust crate's per-field mutation procedure on its fixed KAT.
+    let (key, message, signature, _) = sphincs_v1_case(0)
+    var changed = MemBuffer::try_from_span(signature.span()).unwrap()
+    let mut_count = mutations(key.span(), message.span(), mut changed)
+    core::assert(mut_count == 495)
+}
+
+fn mutations(_ key: core::MemSpan, _ message: core::MemSpan, _ sig: mut MemBuffer) -> usize {
+    let mut_count = Parameters::LAYERS_OFFSET / Parameters::N
+    var cases: usize = mut_count
+    for field in 0..mut_count {
+        reject_flip(key, message, mut sig, field * Parameters::N)
+    }
+    var offset = Parameters::LAYERS_OFFSET
+    for layer in 0..Parameters::LAYERS {
+        for counter_byte in 0..Parameters::COUNTER_LEN {
+            reject_flip(key, message, mut sig, offset + counter_byte)
+            cases += 1
+        }
+        offset += Parameters::COUNTER_LEN
+        let nodes = Parameters::CHAINS + Parameters::LAYER_HEIGHTS[layer]
+        for field in 0..nodes {
+            reject_flip(key, message, mut sig, offset + field * Parameters::N)
+            cases += 1
+        }
+        offset += nodes * Parameters::N
+    }
+    cases
+}
+
+fn reject_flip(_ key: core::MemSpan, _ message: core::MemSpan, _ sig: mut MemBuffer, _ offset: usize) {
+    sig[offset] ^= 1
+    core::assert(!verify(key, message, sig.span()))
+    sig[offset] ^= 1
+}

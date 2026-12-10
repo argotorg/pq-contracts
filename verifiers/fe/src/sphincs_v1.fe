@@ -1,0 +1,48 @@
+//! The leanSPHINCS parameter set and wire format pinned for hegota-devnet-0.
+
+use core::MemSpan
+use ingot::{lean_sphincs, primitives::Preimage}
+use ingot::lean_sphincs::SphincsParams
+
+pub(ingot) struct Parameters {}
+
+impl SphincsParams for Parameters {
+    // Primary specification §§I.1–I.3 and LeanSphincs.lean.
+    const N: usize = 16
+    const MESSAGE_LEN: usize = 32
+    const ADDRESS_LEN: usize = 32
+    const FORS_TREES: usize = 24
+    const FORS_HEIGHT: usize = 10
+    const DIGIT_BITS: usize = 2
+    const TARGET_SUM: usize = 128
+    const LAYER_HEIGHTS: [usize; 3] = [8, 8, 10]
+    const H_MSG_INPUT_LEN: usize = 3 * Self::N + Self::MESSAGE_LEN + Self::COUNTER_LEN
+    const EXPECTED_SIGNATURE_LEN: usize = 7740
+    const EXPECTED_CALLS: usize = 491
+    const EXPECTED_PERMUTATIONS: usize = 515
+
+    fn address(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32, _ word2: u32, _ word3: u32) -> u256 {
+        ((layer as u256) << 224) | ((tree as u256) << 128) | ((tag as u256) << 96)
+            | ((keypair as u256) << 64) | ((word2 as u256) << 32) | (word3 as u256)
+    }
+
+    fn hash_msg(_ work: mut Preimage, _ randomizer: u256, _ seed: u256, _ root: u256, _ message: MemSpan) -> (u256, u256) {
+        work.reset()
+        work.word(randomizer, Self::N)
+        work.word(seed, Self::N)
+        work.word(root, Self::N)
+        work.append(message)
+        work.word(0, Self::COUNTER_LEN)
+        let first = work.hash()
+        work.replace_word(Self::H_MSG_INPUT_LEN - Self::COUNTER_LEN, 1 << 224)
+        (first, work.hash())
+    }
+}
+
+pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
+pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
+pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
+
+pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
+    lean_sphincs::verify<Parameters>(public_key, message, signature)
+}
