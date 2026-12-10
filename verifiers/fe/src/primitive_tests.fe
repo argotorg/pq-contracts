@@ -1,4 +1,4 @@
-use core::{MemBuffer, MemSpan, Option}
+use core::{Copy, MemBuffer, MemSpan, Option}
 use ingot::primitives::{
     ChainStep,
     Digest,
@@ -22,7 +22,13 @@ type TestWotsLe = WotsSpec<16, 2, 4, true>
 
 struct TestDomain {}
 
+impl Copy for TestDomain {}
+
 impl ChainStep<16> for TestDomain {
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+    {}
+
     fn step_hash(self, chain: usize, from: usize, value: Digest<16>) -> Digest<16>
         uses (work: mut WorkBuf)
     {

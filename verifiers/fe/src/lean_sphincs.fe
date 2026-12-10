@@ -50,7 +50,7 @@ pub(ingot) const fn valid_sphincs(
     let tree_bytes = byte_count(bits: h - layer_heights[0])
     let leaf_bytes = byte_count(bits: layer_heights[0])
     digest_len > 0 && digest_len <= 32
-        && address_len > 0 && address_len <= 32
+        && address_len >= 8 && address_len <= 32
         && message_len > 0
         && h <= 64
         && layer_heights[0] > 0 && layer_heights[0] <= 32
@@ -152,15 +152,24 @@ pub(ingot) trait SphincsParams {
         uses (work: mut WorkBuf)
 }
 
-/// Domain holding the precomputed address base `(layer, tree, tag, keypair)`.
-/// `seed` is staged once at offset 0 of `WorkBuf` and never rewritten.
-struct Domain<S: SphincsParams> {
-    base: u256,
-}
+/// Zero-sized domain marker. Callers pre-seed `seed` at offset 0 and the
+/// invariant address prefix `(layer, tree, tag, keypair)` at offset `N` of
+/// `WorkBuf` once before each WOTS or Merkle traversal; hot steps update only
+/// the trailing `word2` and `word3` fields in place.
+struct Domain<S: SphincsParams> {}
 
 impl<S: SphincsParams> Copy for Domain<S> {}
 
 impl<S: SphincsParams> ChainStep<S::Wots::N> for Domain<S> {
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+    {
+        // `chain < W::CHAINS <= 256` sits in the low byte of word2 (`PREFIX - 5`).
+        work.write_byte(offset: S::PREFIX - 5, value: chain.downcast_truncate())
+    }
+
     #[arithmetic(unchecked)]
     #[inline(always)]
     fn step_hash(
@@ -171,10 +180,8 @@ impl<S: SphincsParams> ChainStep<S::Wots::N> for Domain<S> {
     ) -> Digest<S::Wots::N>
         uses (work: mut WorkBuf)
     {
-        let addr = self.base
-            | ((chain as u256) << S::WORD2_SHIFT)
-            | ((from as u256) << S::WORD3_SHIFT)
-        work.write_word(offset: S::Wots::N, value: addr)
+        // `from < W::MAX_DIGIT < 256` sits in the low byte of word3 (`PREFIX - 1`).
+        work.write_byte(offset: S::PREFIX - 1, value: from.downcast_truncate())
         work.write_word(offset: S::PREFIX, value: value.raw)
         Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
     }
@@ -192,10 +199,11 @@ impl<S: SphincsParams> NodeStep<S::Wots::N> for Domain<S> {
     ) -> Digest<S::Wots::N>
         uses (work: mut WorkBuf)
     {
-        let addr = self.base
-            | ((height as u256) << S::WORD2_SHIFT)
-            | ((index as u256) << S::WORD3_SHIFT)
-        work.write_word(offset: S::Wots::N, value: addr)
+        // `height <= 32` sits in the low byte of word2 (`PREFIX - 5`), and
+        // big-endian 32-bit `index` sits at word3 (`PREFIX - 4`); `left` and
+        // `right` immediately overwrite the slack bytes from `PREFIX` onward.
+        work.write_byte(offset: S::PREFIX - 5, value: height.downcast_truncate())
+        work.write_word(offset: S::PREFIX - 4, value: (index as u256) << 224)
         work.write_word(offset: S::PREFIX, value: left.raw)
         work.write_word(offset: S::PREFIX + S::Wots::N, value: right.raw)
         Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::TWO_NODE_INPUT))
@@ -238,7 +246,12 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
         offset: S::Wots::N,
         value: S::address_base(layer: 0, tree, tag: FORS_ROOTS, keypair),
     )
-    let domain = Domain<S> { base: S::address_base(layer: 0, tree, tag: FORS_TREE, keypair) }
+    // Pre-seed the invariant FORS_TREE address prefix once across all trees.
+    work.write_word(
+        offset: S::Wots::N,
+        value: S::address_base(layer: 0, tree, tag: FORS_TREE, keypair),
+    )
+    let domain = Domain<S> {}
 
     var fors_bits = digest.0
     let top_shift = (256 - S::FORS_HEIGHT) as u256
@@ -259,11 +272,8 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
         let tree_number: u64 = opening.downcast_unchecked()
         let leaf_index = (tree_number << height_shift) | leaf_idx
 
-        // FORS leaf hash at height 0.
-        work.write_word(
-            offset: S::Wots::N,
-            value: domain.base | ((leaf_index as u256) << S::WORD3_SHIFT),
-        )
+        // FORS leaf hash at height 0: write word2 = 0 and word3 = BE32(leaf_index) together.
+        work.write_word(offset: S::PREFIX - 8, value: (leaf_index as u256) << 192)
         work.write_word(offset: S::PREFIX, value: signature.read_word_prefix(offset))
         let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
 
@@ -375,12 +385,16 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
         work.write_word(offset: S::ONE_NODE_INPUT, value: signature.read_word_prefix(offset))
         let digest = work.digest<S::Wots::N>(len: S::ENCODING_INPUT)
 
-        // Stage WOTS_PK address in compression and recover WOTS+C public key.
+        // Stage WOTS_PK in compression and invariant WOTS_HASH prefix in work once.
         compression.write_word(
             offset: S::Wots::N,
             value: S::address_base(layer, tree, tag: WOTS_PK, keypair),
         )
-        let domain = Domain<S> { base: S::address_base(layer, tree, tag: WOTS_HASH, keypair) }
+        work.write_word(
+            offset: S::Wots::N,
+            value: S::address_base(layer, tree, tag: WOTS_HASH, keypair),
+        )
+        let domain = Domain<S> {}
         let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
             wots_complete<S::Wots, Domain<S>, B>(
                 digest,
@@ -393,7 +407,10 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
         let Option::Some(leaf) = leaf_opt else { return false }
 
         offset += S::WOTS_LEN
-        let domain = Domain<S> { base: S::address_base(layer, tree, tag: TREE, keypair: 0) }
+        work.write_word(
+            offset: S::Wots::N,
+            value: S::address_base(layer, tree, tag: TREE, keypair: 0),
+        )
         current = with (WorkBuf = mut work) {
             merkle_fold<S::Wots::N, Domain<S>, B>(
                 domain,

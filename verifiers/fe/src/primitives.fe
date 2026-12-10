@@ -114,6 +114,11 @@ impl<const CAP: usize> Scratch<CAP> {
     }
 
     #[inline(always)]
+    pub(ingot) fn write_byte(mut self, offset: usize, value: u8) {
+        unsafe { self.buf.span().write_be_unchecked<u8>(offset, value) }
+    }
+
+    #[inline(always)]
     pub(ingot) fn write_digest<const N: usize>(mut self, offset: usize, value: Digest<N>) {
         self.write_word(offset, value: value.raw)
     }
@@ -151,6 +156,7 @@ impl<const CAP: usize> Scratch<CAP> {
 /// declare at the type level which buffer they may touch.
 pub(ingot) trait WorkBuf {
     fn write_word(mut self, offset: usize, value: u256)
+    fn write_byte(mut self, offset: usize, value: u8)
     fn keccak(self, len: usize) -> u256
 }
 
@@ -165,6 +171,11 @@ impl<const CAP: usize> WorkBuf for Scratch<CAP> {
     #[inline(always)]
     fn write_word(mut self, offset: usize, value: u256) {
         self.write_word(offset, value)
+    }
+
+    #[inline(always)]
+    fn write_byte(mut self, offset: usize, value: u8) {
+        self.write_byte(offset, value)
     }
 
     #[inline(always)]
@@ -209,11 +220,15 @@ pub(ingot) const fn repeat_u16(lane: u16, count: usize) -> u256 {
 
 /// Compile-time consistency relation for a WOTS+C parameter set.
 pub(ingot) const fn valid_wots(digest_len: usize, digit_bits: usize, target_sum: usize) -> bool {
+    let chains = (8 * digest_len) / digit_bits
+    let max_digit = (1 << digit_bits) - 1
     digest_len > 0 && digest_len <= 32
         && (digit_bits == 1 || digit_bits == 2 || digit_bits == 4 || digit_bits == 8)
         && ((8 * digest_len) % digit_bits == 0)
+        && chains <= 256
+        && max_digit < 256
         && target_sum > 0
-        && target_sum < (8 * digest_len / digit_bits) * ((1 << digit_bits) - 1)
+        && target_sum < chains * max_digit
 }
 
 /// Compile-time WOTS+C parameter specification. Invalid combinations fail
@@ -295,6 +310,9 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
 }
 
 pub(ingot) trait ChainStep<const N: usize> {
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+
     fn step_hash(self, chain: usize, from: usize, value: Digest<N>) -> Digest<N>
         uses (work: mut WorkBuf)
 }
@@ -343,10 +361,16 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
         }
         let delta = chain * W::N
         var value = read_slice_digest<W::N, B>(bytes: signature, offset: chains_offset + delta)
-        var from = digit
-        while from < W::MAX_DIGIT {
-            value = domain.step_hash(chain, from, value)
-            from += 1
+        if digit < W::MAX_DIGIT {
+            domain.prepare_chain(chain)
+            var from = digit
+            loop {
+                value = domain.step_hash(chain, from, value)
+                from += 1
+                if from >= W::MAX_DIGIT {
+                    break
+                }
+            }
         }
         compression.write_word(offset: compression_offset + delta, value: value.raw)
         chain += 1

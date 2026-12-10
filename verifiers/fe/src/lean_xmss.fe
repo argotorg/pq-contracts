@@ -1,6 +1,6 @@
 //! leanXMSS verification (LeanXmss.lean, Verification and Codeword).
 
-use core::{MemSpan, Option}
+use core::{Copy, MemSpan, Option}
 use core::num::swap_bytes
 use ingot::primitives::{
     ByteSlice,
@@ -88,11 +88,17 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
-struct Domain<X: XmssParams> {
-    chain_base: u256,
-}
+struct Domain<X: XmssParams> {}
+
+impl<X: XmssParams> Copy for Domain<X> {}
 
 impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
+    #[inline(always)]
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+    {}
+
+    #[arithmetic(unchecked)]
     #[inline(always)]
     fn step_hash(
         self,
@@ -102,8 +108,10 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
-        // Spec §A.4: LE32(e) || 0^3 || (CHAIN | (from << 5)) || 0^8.
-        work.write_word(offset: X::Wots::N, value: self.chain_base | ((from as u256) << 197))
+        // Spec §A.4: work[N..PREFIX_LEN] is pre-seeded with LE32(e) || 0^3 || CHAIN || 0^8.
+        // Byte N + 7 holds tag | (from << 5); all other address bytes stay intact.
+        let step_byte: u8 = CHAIN | (from << 5).downcast_truncate()
+        work.write_byte(offset: X::Wots::N + 7, value: step_byte)
         work.write_word(offset: X::PREFIX_LEN, value: value.raw)
         // Spec §A.4: LE128(chain), with chain < 256.
         work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: (chain as u256) << 248)
@@ -112,6 +120,7 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
 }
 
 impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
+    #[arithmetic(unchecked)]
     #[inline(always)]
     fn node_hash(
         self,
@@ -122,11 +131,14 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
-        // Spec §A.4: LE32(index) || LE24(height) || NODE || 0^8 (height in 1..=32).
+        // Spec §A.4: work[N..PREFIX_LEN] is pre-seeded with NODE_TAG (tag 3 at byte 7,
+        // remaining bytes zero). Update LE32(index) in bytes 0..4 and height in byte 4.
         let idx32: u32 = index.downcast_unchecked()
-        let idx_le = (swap_bytes(idx32) as u256) << 224
-        let addr = idx_le | ((height as u256) << 216) | NODE_TAG
-        work.write_word(offset: X::Wots::N, value: addr)
+        work.write_byte(offset: X::Wots::N, value: idx32.downcast_truncate())
+        work.write_byte(offset: X::Wots::N + 1, value: (idx32 >> 8).downcast_truncate())
+        work.write_byte(offset: X::Wots::N + 2, value: (idx32 >> 16).downcast_truncate())
+        work.write_byte(offset: X::Wots::N + 3, value: (idx32 >> 24).downcast_truncate())
+        work.write_byte(offset: X::Wots::N + 4, value: height.downcast_truncate())
         work.write_word(offset: X::PREFIX_LEN, value: left.raw)
         work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: right.raw)
         Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
@@ -176,7 +188,9 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
     compression.write_digest(offset: 0, value: seed)
     compression.write_word(offset: X::Wots::N, value: leaf_index_le | LEAF_TAG)
 
-    let domain = Domain<X> { chain_base: leaf_index_le | CHAIN_TAG }
+    // Pre-seed the invariant WOTS chain address prefix once in work.
+    work.write_word(offset: X::Wots::N, value: leaf_index_le | CHAIN_TAG)
+    let domain = Domain<X> {}
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<X::Wots, Domain<X>, S>(
             digest,
@@ -188,6 +202,8 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
     }
     let Option::Some(leaf) = leaf_opt else { return false }
 
+    // Pre-seed the Merkle node address template once (byte 7 = NODE, rest zero).
+    work.write_word(offset: X::Wots::N, value: NODE_TAG)
     with (WorkBuf = mut work) {
         merkle_fold<X::Wots::N, Domain<X>, S>(
             domain,
