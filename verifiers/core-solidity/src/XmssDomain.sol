@@ -1,7 +1,7 @@
 pragma solcore;
 
 import * from std;
-import { keccak256, mload, mstore, shl, shr } from std.opcodes;
+import { keccak256, mload, mstore, mstore8, shl, shr } from std.opcodes;
 import * from HashSig;
 
 export {
@@ -18,6 +18,7 @@ enum Xmss {}
 
 struct XmssSignature {
     leafIndex: word;
+    leafLeTop: word;
     randomizer: word;
     wots: WotsOpening;
     path: MerklePath;
@@ -30,12 +31,24 @@ struct XmssRequest {
 }
 
 function reverse32(value: word) returns (word) {
-    return shr(24, value) | (shr(8, value) & 0xff00) | shl(8, value & 0xff00) | shl(24, value & 0xff);
+    let swapped: word = shl(8, value & 0x00ff00ff) | (shr(8, value) & 0x00ff00ff);
+    return shl(16, swapped & 0xffff) | shr(16, swapped);
+}
+
+// Byte-reverse a 32-bit unsigned integer directly into the top 32 bits of a word.
+function reverse32Top(value: word) returns (word) {
+    let swapped: word = shl(8, value & 0x00ff00ff) | (shr(8, value) & 0x00ff00ff);
+    return shl(240, swapped) | shl(224, shr(16, swapped));
 }
 
 // LE32(lo) || LE24(hi) || (tag | step << 5) || zeroes.
 function xmssAddress(tag: word, step: word, hi: word, lo: word) returns (word) {
-    return shl(224, reverse32(lo)) | shl(200, shr(8, reverse32(hi))) | shl(192, tag | shl(5, step));
+    return reverse32Top(lo) | shl(200, shr(8, reverse32(hi))) | shl(192, tag | shl(5, step));
+}
+
+// Fast Merkle node address: height fits in byte 4 (1..32) and tag 3 in byte 7.
+function xmssNodeAddress(height: word, index: word) returns (word) {
+    return reverse32Top(index) | shl(216, height) | shl(192, 3);
 }
 
 impl SchemeParams<Xmss> {
@@ -63,41 +76,51 @@ impl SchemeParams<Xmss> {
 }
 
 impl XmssHash<Xmss> {
-    function stepHash(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word, chain: word, step: word, value: word)
-    returns (word)
-    {
-        let buf: word = scratch.shortBuf;
-        mstore(buf + 16, xmssAddress(1, step, 0, leafIndex));
-        mstore(buf + 32, value);
+    function prepareWots(p: Proxy<Xmss>, scratch: Scratch, otsBase: word) returns (word) {
+        // Seed TWEAK_LEAF address in leafBuf and the invariant TWEAK_CHAIN prefix in shortBuf once.
+        mstore(scratch.leafBuf + 16, otsBase | shl(192, 2));
+        mstore(scratch.shortBuf + 16, otsBase | shl(192, 1));
+        return scratch.leafBuf + 32;
+    }
+
+    function prepareChain(p: Proxy<Xmss>, scratch: Scratch, otsBase: word, chain: word) returns (word) {
         // LE128(chain), with the chain index below 64.
-        mstore(buf + 48, shl(248, chain));
+        return shl(248, chain);
+    }
+
+    function stepChain(p: Proxy<Xmss>, scratch: Scratch, chainState: word, step: word, value: word) returns (word) {
+        let buf: word = scratch.shortBuf;
+        // Byte 23 is address byte 7: tag (1) | (step << 5). Bytes 16..22 and 24..31 stay intact.
+        mstore8(buf + 23, 1 | shl(5, step));
+        mstore(buf + 32, value);
+        mstore(buf + 48, chainState);
         return keccak256(buf, 64);
     }
 
-    function parentHash(p: Proxy<Xmss>, scratch: Scratch, height: word, index: word, left: word, right: word)
-    returns (word)
-    {
+    function parentHash(
+        p: Proxy<Xmss>,
+        scratch: Scratch,
+        treeBase: word,
+        height: word,
+        index: word,
+        left: word,
+        right: word
+    ) returns (word) {
         let buf: word = scratch.shortBuf;
-        mstore(buf + 16, xmssAddress(3, 0, height, index));
+        mstore(buf + 16, xmssNodeAddress(height, index));
         mstore(buf + 32, left);
         mstore(buf + 48, right);
         return keccak256(buf, 64);
     }
 
-    function messageHash(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word, message: word, randomizer: word)
+    function messageHash(p: Proxy<Xmss>, scratch: Scratch, leafLeTop: word, message: word, randomizer: word)
     returns (word)
     {
         let buf: word = scratch.shortBuf;
-        mstore(buf + 16, xmssAddress(12, 0, 0, leafIndex));
+        mstore(buf + 16, leafLeTop | shl(192, 12));
         mstore(buf + 32, mload(message));
         mstore(buf + 64, randomizer);
         return keccak256(buf, 80);
-    }
-
-    function leafPrefix(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word) returns (word) {
-        let buf: word = scratch.leafBuf;
-        mstore(buf + 16, xmssAddress(2, 0, 0, leafIndex));
-        return buf + 32;
     }
 }
 
@@ -105,11 +128,13 @@ function parseXmssSignature<s>(p: Proxy<s>, sigPtr: word) returns (XmssSignature
     let width: word = SchemeParams.digestWidth(p);
     let chains: word = chainsCount(p);
     let height: word = SchemeParams.treeHeight(p);
-    let leafIndex: word = reverse32(shr(224, mload(sigPtr)));
+    let headWord: word = mload(sigPtr);
+    let leafLeTop: word = shl(224, shr(224, headWord));
+    let leafIndex: word = reverse32(shr(224, headWord));
     let randomizer: word = mload(sigPtr + 4);
     let chainsStart: word = sigPtr + 4 + width;
     let pathStart: word = chainsStart + chains * width;
-    return XmssSignature(leafIndex, randomizer, WotsOpening(chainsStart), MerklePath(pathStart, height));
+    return XmssSignature(leafIndex, leafLeTop, randomizer, WotsOpening(chainsStart), MerklePath(pathStart, height));
 }
 
 function parseXmssRequest<s>(
@@ -147,15 +172,14 @@ function verifyXmss<s>(
         case .Just(req) {
             let scratch: Scratch = allocateScratch(p, req.key.seed);
             let digest: word = XmssHash.messageHash(
-                p, scratch, req.signature.leafIndex, req.message, req.signature.randomizer
+                p, scratch, req.signature.leafLeTop, req.message, req.signature.randomizer
             );
-            let end: word = XmssHash.leafPrefix(p, scratch, req.signature.leafIndex);
-            match (recoverWotsLeaf(p, scratch, req.signature.leafIndex, digest, req.signature.wots, end)) {
+            match (recoverWotsLeaf(p, scratch, req.signature.leafLeTop, digest, req.signature.wots)) {
                 case .Nothing {
                     return false;
                 }
                 case .Just(leaf) {
-                    let computed: word = foldMerklePath(p, scratch, req.signature.path, leaf, req.signature.leafIndex);
+                    let computed: word = foldMerklePath(p, scratch, 0, req.signature.path, leaf, req.signature.leafIndex);
                     return digestsEqual(p, computed, req.key.root);
                 }
             }
