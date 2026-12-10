@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Self-call migration receives a new key and delegate in the first two calldata words.
 // Keep key in storage slot 0 here and in LeanAccount.
 pragma solcore;

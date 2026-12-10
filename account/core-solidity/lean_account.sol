@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Account fallback validates a LeanSphincs claim and delivers the VERIFY scope.
 // LeanMigrator writes the key to slot 0 before installing this delegate.
 pragma solcore;

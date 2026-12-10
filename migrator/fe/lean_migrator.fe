@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 use std::evm::{Address, Ctx, FrameTx, RawOps, revert_empty}
 
 pub contract LeanMigrator uses (ctx: Ctx, raw: RawOps, frame: mut FrameTx) {

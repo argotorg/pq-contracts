@@ -49,3 +49,7 @@ The specifications are drafts and the opcode numbers are provisional.
 - [EIP-8141](https://github.com/ethereum/EIPs/blob/d44d2fd4d748a6b5620529e377349d865e9fc7f0/EIPS/eip-8141.md), [EIP-7851](https://github.com/ethereum/EIPs/blob/2531ce094ea203db1999382143aa12b081b524e1/EIPS/eip-7851.md)
 - Original contracts: [account.geas and migrator.geas](https://github.com/ethpandaops/spamoor/tree/d163f41154bba1b5db67ca99f9c8973c3c0d65c5/scenarios/frametx-lean); the paymaster is adapted from the assets of EIP-8141
 - Compilers: [Sonatina #635](https://github.com/fe-lang/sonatina/pull/635), [Fe](https://github.com/micahscopes/fe/tree/frame-transactions), [Core Solidity](https://github.com/micahscopes/solcore-rs/tree/frame-transactions), [classic Solidity](https://github.com/micahscopes/solidity/tree/bogota-frame-transactions)
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. Files that carry a different SPDX identifier keep the license of the reference code they follow.

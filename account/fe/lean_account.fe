@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 use std::evm::{Address, Ctx, FrameTx, revert_empty}
 use std::evm::frame::{ENTRY_POINT, FRAMEPARAM_ALLOWED_SCOPE, FRAMEPARAM_MODE, LEANSPHINCS_VERIFIER}
 

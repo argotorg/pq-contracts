@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared hash, WOTS+C, and Merkle primitives for Keccak-based signature schemes.
 
 use core::{Copy, MemSpan, Option}

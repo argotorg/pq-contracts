@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The leanSPHINCS parameter set and wire format pinned by EIP-8141.
 
 use core::MemSpan
