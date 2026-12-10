@@ -2,7 +2,7 @@
 
 use core::MemSpan
 use ingot::lean_sphincs::{self, SphincsParams}
-use ingot::primitives::{ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{ByteCursor, ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
 
 pub(ingot) struct Parameters {}
 
@@ -56,7 +56,7 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     public_key: K,
     message: M,
     signature: S,

@@ -3,6 +3,7 @@ use ingot::primitives::{
     ChainStep,
     Digest,
     LeafBuf,
+    MemCursor,
     NodeStep,
     Scratch,
     WorkBuf,
@@ -106,11 +107,11 @@ fn hashsig_primitives_match_spec_preimages() {
 
     let domain = TestDomain {}
     // Digits 3 and 1. Only the second chain moves, through positions 1 and 2.
+    var cursor = MemCursor::from_span(span: input.span())
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemSpan>(
+        wots_complete<MiniWots, TestDomain, MemCursor>(
             digest: Digest<16>::from_raw(raw: 0xd0 << 248),
-            signature: input.span(),
-            chains_offset: 0,
+            signature: mut cursor,
             domain,
             compression_offset: 32,
         )
@@ -118,11 +119,11 @@ fn hashsig_primitives_match_spec_preimages() {
     let Option::Some(leaf) = leaf_opt else { core::panic() }
     core::assert(leaf.to_word() == 0x845a017a1f89c4c90a30d9cd6cbfedbf << 128)
 
+    var bad_cursor = MemCursor::from_span(span: input.span())
     let bad_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemSpan>(
+        wots_complete<MiniWots, TestDomain, MemCursor>(
             digest: Digest<16>::from_raw(raw: 0xc0 << 248),
-            signature: input.span(),
-            chains_offset: 0,
+            signature: mut bad_cursor,
             domain,
             compression_offset: 32,
         )
@@ -131,14 +132,14 @@ fn hashsig_primitives_match_spec_preimages() {
 
     input.write_word(offset: 0, value: VALUE.raw >> 128)
     // At leaf index 3, both siblings precede the computed node.
+    var path_cursor = MemCursor::from_span(span: input.span())
     let root = with (WorkBuf = mut work) {
-        merkle_fold<16, TestDomain, MemSpan>(
+        merkle_fold<16, TestDomain, MemCursor>(
             domain,
             leaf: VALUE,
             leaf_index: 3,
             height: 2,
-            signature: input.span(),
-            path_offset: 0,
+            signature: mut path_cursor,
         )
     }
     core::assert(root.to_word() == 0xc638783a03069baf199ad544875427b8 << 128)

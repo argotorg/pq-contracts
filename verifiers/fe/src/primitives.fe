@@ -7,8 +7,8 @@ use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
 use std::evm::ops::byte
 
-/// Read-only byte sequence used by verifiers, unifying in-memory `MemSpan`
-/// (native tests and library callers) with zero-copy EVM calldata views.
+/// Read-only byte sequence used for small fixed inputs (keys and messages),
+/// unifying in-memory `MemSpan` with zero-copy EVM calldata and fixed-word views.
 pub(ingot) trait ByteSlice {
     fn len(self) -> usize
     /// Return a `u256` whose high bytes start at `self[offset..]`, reading up
@@ -17,10 +17,28 @@ pub(ingot) trait ByteSlice {
     fn read_word_prefix(self, offset: usize) -> u256
 }
 
-/// Byte sequence that supports bulk copying into linear memory.
-pub(ingot) trait ByteCopy {
-    /// Copy `len` bytes starting at `offset` into `dest`.
-    unsafe fn copy_to_mem(self, dest: *u8, offset: usize, len: usize)
+/// Sequential read-only cursor over a validated signature byte sequence.
+/// Stepping the cursor in place avoids recomputing `base + offset + i * N`
+/// inside hot loops and keeps a single word live over EVM calldata.
+pub(ingot) trait ByteCursor: Copy {
+    fn len(self) -> usize
+    fn read_word_prefix(self) -> u256
+    fn advance(self, delta: usize) -> Self
+}
+
+/// In-memory byte cursor for native tests and `MemSpan` library callers.
+pub(ingot) struct MemCursor {
+    ptr: *u8,
+    len: usize,
+}
+
+impl Copy for MemCursor {}
+
+impl MemCursor {
+    #[inline(always)]
+    pub(ingot) fn from_span(span: MemSpan) -> Self {
+        Self { ptr: span.ptr(), len: span.len() }
+    }
 }
 
 impl ByteSlice for MemSpan {
@@ -54,10 +72,25 @@ impl ByteSlice for MemSpan {
     }
 }
 
-impl ByteCopy for MemSpan {
+impl ByteCursor for MemCursor {
     #[inline(always)]
-    unsafe fn copy_to_mem(self, dest: *u8, offset: usize, len: usize) {
-        ptr::copy_raw(dest, source: ptr::offset_bytes(self.ptr(), offset), len)
+    fn len(self) -> usize {
+        self.len
+    }
+
+    #[inline(always)]
+    fn read_word_prefix(self) -> u256 {
+        let span = unsafe { MemSpan::from_raw_parts(ptr: self.ptr, len: self.len) }
+        span.read_word_prefix(offset: 0)
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn advance(self, delta: usize) -> Self {
+        Self {
+            ptr: ptr::offset_bytes(self.ptr, delta),
+            len: self.len - delta,
+        }
     }
 }
 
@@ -96,6 +129,11 @@ pub(ingot) fn read_slice_digest<const N: usize, B: ByteSlice>(bytes: B, offset: 
     Digest<N>::from_raw(raw: bytes.read_word_prefix(offset))
 }
 
+#[inline(always)]
+pub(ingot) fn read_cursor_digest<const N: usize, C: ByteCursor>(cursor: C) -> Digest<N> {
+    Digest<N>::from_raw(raw: cursor.read_word_prefix())
+}
+
 /// Fixed-capacity reusable preimage buffer with one trailing word of slack so
 /// any 32-byte word store starting within `0..CAP` stays inside the allocation.
 pub(ingot) struct Scratch<const CAP: usize> {
@@ -124,23 +162,6 @@ impl<const CAP: usize> Scratch<CAP> {
     }
 
     #[inline(always)]
-    pub(ingot) fn copy_slice<B: ByteCopy>(
-        mut self,
-        offset: usize,
-        source: B,
-        source_offset: usize,
-        len: usize,
-    ) {
-        unsafe {
-            source.copy_to_mem(
-                dest: ptr::offset_bytes(self.buf.ptr(), offset),
-                offset: source_offset,
-                len,
-            )
-        }
-    }
-
-    #[inline(always)]
     pub(ingot) fn keccak(self, len: usize) -> u256 {
         keccak256(unsafe { MemSpan::from_raw_parts(ptr: self.buf.ptr(), len) })
     }
@@ -160,10 +181,32 @@ pub(ingot) trait WorkBuf {
     fn keccak(self, len: usize) -> u256
 }
 
+/// Sequential pointer cursor into a `LeafBuf`, keeping the resolved destination
+/// address in one register so loops emit a single `MSTORE` + stride add.
+pub(ingot) struct LeafCursor {
+    ptr: *u8,
+}
+
+impl Copy for LeafCursor {}
+
+impl LeafCursor {
+    #[inline(always)]
+    pub(ingot) fn write_word(self, value: u256) {
+        unsafe { *ptr::cast<u8, u256>(self.ptr) = core::num::to_be(value) }
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    pub(ingot) fn advance(self, delta: usize) -> Self {
+        Self { ptr: ptr::offset_bytes(self.ptr, delta) }
+    }
+}
+
 /// Effect capability for the long leaf-compression scratchpad (WOTS+C public
 /// key and FORS root compression).
 pub(ingot) trait LeafBuf {
     fn write_word(mut self, offset: usize, value: u256)
+    fn cursor(mut self, offset: usize) -> LeafCursor
     fn keccak(self, len: usize) -> u256
 }
 
@@ -188,6 +231,11 @@ impl<const CAP: usize> LeafBuf for Scratch<CAP> {
     #[inline(always)]
     fn write_word(mut self, offset: usize, value: u256) {
         self.write_word(offset, value)
+    }
+
+    #[inline(always)]
+    fn cursor(mut self, offset: usize) -> LeafCursor {
+        LeafCursor { ptr: ptr::offset_bytes(self.buf.ptr(), offset) }
     }
 
     #[inline(always)]
@@ -329,13 +377,13 @@ pub(ingot) trait NodeStep<const N: usize> {
 }
 
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
-/// writing each endpoint into `compression` starting at `compression_offset`
-/// and hashing `compression_offset + W::CHAINS * W::N` bytes.
+/// advancing `signature` across the `W::CHAINS` chain starts, writing each
+/// endpoint into `compression` starting at `compression_offset`, and hashing
+/// `compression_offset + W::CHAINS * W::N` bytes.
 #[arithmetic(unchecked)]
-pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
+pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
     digest: Digest<W::N>,
-    signature: B,
-    chains_offset: usize,
+    signature: mut C,
     domain: H,
     compression_offset: usize,
 ) -> Option<Digest<W::N>>
@@ -347,6 +395,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
     var rem = digest.raw
     let top_shift = (256 - W::DIGIT_BITS) as u256
     let step_shift = W::DIGIT_BITS as u256
+    var comp = compression.cursor(offset: compression_offset)
     var chain: usize = 0
     while chain < W::CHAINS {
         let digit: usize = if W::LEAST_FIRST {
@@ -359,8 +408,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
             rem <<= step_shift
             d
         }
-        let delta = chain * W::N
-        var value = read_slice_digest<W::N, B>(bytes: signature, offset: chains_offset + delta)
+        var value = read_cursor_digest<W::N, C>(cursor: signature)
         if digit < W::MAX_DIGIT {
             domain.prepare_chain(chain)
             var from = digit
@@ -372,7 +420,9 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
                 }
             }
         }
-        compression.write_word(offset: compression_offset + delta, value: value.raw)
+        comp.write_word(value: value.raw)
+        comp = comp.advance(delta: W::N)
+        signature = signature.advance(delta: W::N)
         chain += 1
     }
     Option::Some(
@@ -381,13 +431,12 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
 }
 
 #[arithmetic(unchecked)]
-pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, B: ByteSlice>(
+pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     domain: H,
     leaf: Digest<N>,
     leaf_index: u64,
     height: usize,
-    signature: B,
-    path_offset: usize,
+    signature: mut C,
 ) -> Digest<N>
     uses (work: mut WorkBuf)
 {
@@ -395,12 +444,12 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, B: ByteSlice>(
     var index = leaf_index
     var level: usize = 0
     while level < height {
-        let sibling = read_slice_digest<N, B>(bytes: signature, offset: path_offset + level * N)
-        let right_child = index & 1 == 1
-        index >>= 1
-        let (left, right) = if right_child { (sibling, node) } else { (node, sibling) }
+        let sibling = read_cursor_digest<N, C>(cursor: signature)
+        let (left, right) = if (index & 1) != 0 { (sibling, node) } else { (node, sibling) }
         level += 1
+        index >>= 1
         node = domain.node_hash(height: level, index, left, right)
+        signature = signature.advance(delta: N)
     }
     node
 }

@@ -3,10 +3,12 @@
 use core::{Copy, MemSpan, Option}
 use core::num::swap_bytes
 use ingot::primitives::{
+    ByteCursor,
     ByteSlice,
     ChainStep,
     Digest,
     LeafBuf,
+    MemCursor,
     NodeStep,
     Scratch,
     WorkBuf,
@@ -14,6 +16,7 @@ use ingot::primitives::{
     WotsSpec,
     merkle_fold,
     permutations,
+    read_cursor_digest,
     read_slice_digest,
     wots_complete,
 }
@@ -145,7 +148,7 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     }
 }
 
-pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     public_key: K,
     message: M,
     signature: S,
@@ -168,9 +171,11 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
         return false
     }
 
+    var cursor = signature
     let root = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: 0)
     let seed = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: X::Wots::N)
-    let raw_index: u32 = (signature.read_word_prefix(offset: 0) >> 224).downcast_truncate()
+    let raw_index: u32 = (cursor.read_word_prefix() >> 224).downcast_truncate()
+    cursor = cursor.advance(delta: X::INDEX_LEN)
     let leaf_index_le = (raw_index as u256) << 224
     let leaf_index = swap_bytes(raw_index) as u64
 
@@ -180,8 +185,9 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
     work.write_word(offset: X::PREFIX_LEN, value: message.read_word_prefix(offset: 0))
     work.write_digest(
         offset: X::PREFIX_LEN + X::MESSAGE_LEN,
-        value: read_slice_digest<X::Wots::N, S>(bytes: signature, offset: X::INDEX_LEN),
+        value: read_cursor_digest<X::Wots::N, S>(cursor),
     )
+    cursor = cursor.advance(delta: X::Wots::N)
     let digest = work.digest<X::Wots::N>(len: X::MESSAGE_INPUT_LEN)
 
     var compression = Scratch<X::LEAF_INPUT_LEN>::new()
@@ -194,8 +200,7 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<X::Wots, Domain<X>, S>(
             digest,
-            signature,
-            chains_offset: X::CHAINS_OFFSET,
+            signature: mut cursor,
             domain,
             compression_offset: X::PREFIX_LEN,
         )
@@ -210,13 +215,12 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
             leaf,
             leaf_index,
             height: X::HEIGHT,
-            signature,
-            path_offset: X::PATH_OFFSET,
+            signature: mut cursor,
         )
     } == root
 }
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     public_key: K,
     message: M,
     signature: S,
@@ -225,5 +229,9 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
-    verify_with<Parameters, MemSpan, MemSpan, MemSpan>(public_key, message, signature)
+    verify_with<Parameters, MemSpan, MemSpan, MemCursor>(
+        public_key,
+        message,
+        signature: MemCursor::from_span(span: signature),
+    )
 }

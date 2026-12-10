@@ -2,16 +2,19 @@
 
 use core::{Copy, MemSpan, Option}
 use ingot::primitives::{
+    ByteCursor,
     ByteSlice,
     ChainStep,
     Digest,
     LeafBuf,
+    MemCursor,
     NodeStep,
     Scratch,
     WorkBuf,
     WotsParams,
     merkle_fold,
     permutations,
+    read_cursor_digest,
     read_slice_digest,
     wots_complete,
 }
@@ -234,11 +237,11 @@ fn digest_bits(digest: (u256, u256), offset: usize, width: usize) -> u64 {
 }
 
 #[arithmetic(unchecked)]
-fn recover_fors<S: SphincsParams, B: ByteSlice>(
+fn recover_fors<S: SphincsParams, C: ByteCursor>(
     tree: u64,
     keypair: u32,
     digest: (u256, u256),
-    signature: B,
+    signature: mut C,
 ) -> Digest<S::Wots::N>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
@@ -259,8 +262,7 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
     let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
 
     var opening: usize = 0
-    var offset: usize = S::Wots::N
-    var comp_off: usize = S::PREFIX
+    var comp = compression.cursor(offset: S::PREFIX)
     while opening < S::FORS_TREES {
         let leaf_idx: u64 = if S::FORS_TREES * S::FORS_HEIGHT <= 256 {
             let idx: u64 = (fors_bits >> top_shift).downcast_truncate()
@@ -274,20 +276,19 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
 
         // FORS leaf hash at height 0: write word2 = 0 and word3 = BE32(leaf_index) together.
         work.write_word(offset: S::PREFIX - 8, value: (leaf_index as u256) << 192)
-        work.write_word(offset: S::PREFIX, value: signature.read_word_prefix(offset))
+        work.write_word(offset: S::PREFIX, value: signature.read_word_prefix())
+        signature = signature.advance(delta: S::Wots::N)
         let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
 
-        let root = merkle_fold<S::Wots::N, Domain<S>, B>(
+        let root = merkle_fold<S::Wots::N, Domain<S>, C>(
             domain,
             leaf,
             leaf_index,
             height: S::FORS_HEIGHT,
-            signature,
-            path_offset: offset + S::Wots::N,
+            signature: mut signature,
         )
-        compression.write_word(offset: comp_off, value: root.raw)
-        offset += S::FORS_OPENING_LEN
-        comp_off += S::Wots::N
+        comp.write_word(value: root.raw)
+        comp = comp.advance(delta: S::Wots::N)
         opening += 1
     }
     Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
@@ -306,10 +307,10 @@ fn layer_height<S: SphincsParams>(layer: usize) -> usize {
 }
 
 #[arithmetic(unchecked)]
-pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteSlice>(
+pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor>(
     public_key: K,
     message: M,
-    signature: B,
+    signature: C,
 ) -> bool
     where valid_sphincs(
         digest_len: S::Wots::N,
@@ -335,9 +336,11 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
         return false
     }
 
+    var cursor = signature
     let seed = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: 0)
     let root = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: S::Wots::N)
-    let randomizer = read_slice_digest<S::Wots::N, B>(bytes: signature, offset: 0)
+    let randomizer = read_cursor_digest<S::Wots::N, C>(cursor)
+    cursor = cursor.advance(delta: S::Wots::N)
 
     var work = Scratch<S::WORK_CAPACITY>::new()
     var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
@@ -362,10 +365,9 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
 
     let keypair: u32 = leaf.downcast_unchecked()
     var current = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        recover_fors<S, B>(tree, keypair, digest, signature)
+        recover_fors<S, C>(tree, keypair, digest, signature: mut cursor)
     }
 
-    var offset = S::LAYERS_OFFSET
     var layer_idx: usize = 0
     while layer_idx < S::LAYERS {
         let height = layer_height<S>(layer: layer_idx)
@@ -382,7 +384,8 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
             value: S::address_base(layer, tree, tag: WOTS_ENC, keypair),
         )
         work.write_digest(offset: S::PREFIX, value: current)
-        work.write_word(offset: S::ONE_NODE_INPUT, value: signature.read_word_prefix(offset))
+        work.write_word(offset: S::ONE_NODE_INPUT, value: cursor.read_word_prefix())
+        cursor = cursor.advance(delta: S::COUNTER_LEN)
         let digest = work.digest<S::Wots::N>(len: S::ENCODING_INPUT)
 
         // Stage WOTS_PK in compression and invariant WOTS_HASH prefix in work once.
@@ -396,32 +399,28 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
         )
         let domain = Domain<S> {}
         let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-            wots_complete<S::Wots, Domain<S>, B>(
+            wots_complete<S::Wots, Domain<S>, C>(
                 digest,
-                signature,
-                chains_offset: offset + S::COUNTER_LEN,
+                signature: mut cursor,
                 domain,
                 compression_offset: S::PREFIX,
             )
         }
         let Option::Some(leaf) = leaf_opt else { return false }
 
-        offset += S::WOTS_LEN
         work.write_word(
             offset: S::Wots::N,
             value: S::address_base(layer, tree, tag: TREE, keypair: 0),
         )
         current = with (WorkBuf = mut work) {
-            merkle_fold<S::Wots::N, Domain<S>, B>(
+            merkle_fold<S::Wots::N, Domain<S>, C>(
                 domain,
                 leaf,
                 leaf_index,
                 height,
-                signature,
-                path_offset: offset,
+                signature: mut cursor,
             )
         }
-        offset += height * S::Wots::N
         layer_idx += 1
     }
     current == root
@@ -449,5 +448,9 @@ pub(ingot) fn verify<S: SphincsParams>(
         expected_permutations: S::EXPECTED_PERMUTATIONS,
     )
 {
-    verify_with<S, MemSpan, MemSpan, MemSpan>(public_key, message, signature)
+    verify_with<S, MemSpan, MemSpan, MemCursor>(
+        public_key,
+        message,
+        signature: MemCursor::from_span(span: signature),
+    )
 }
