@@ -12,6 +12,7 @@ use ingot::primitives::{
     permutations,
     wots_complete,
     wots_digit_sum,
+    wots_normalize_digits,
     write_ordered_pair,
     xmss_address,
 }
@@ -99,6 +100,9 @@ fn hashsig_primitives_match_spec_preimages() {
     core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0x0d << 248)) == 4)
     core::assert(wots_digit_sum<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0x0d << 248)) == 4)
     core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0xc0 << 248)) == 3)
+    core::assert(wots_normalize_digits<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0xe4 << 248)) == 0xe4 << 248)
+    core::assert(wots_normalize_digits<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0xe4 << 248)) == 0x1b << 248)
+    core::assert(wots_normalize_digits<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0xd0 << 248)) == 0x07 << 248)
 
     var input = MemBuffer::new(32)
     input.write_word(offset: 0, value: VALUE.raw | (VALUE.raw >> 128))

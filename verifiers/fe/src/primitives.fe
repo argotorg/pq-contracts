@@ -5,7 +5,6 @@ use core::num::swap_bytes
 use core::ops::{Eq, WrappingMul}
 use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
-use std::evm::ops::byte
 
 /// Read-only byte sequence used for small fixed inputs (keys and messages),
 /// unifying in-memory `MemSpan` with zero-copy EVM calldata and fixed-word views.
@@ -298,11 +297,11 @@ pub(ingot) trait WotsParams {
 
     const CHAINS: usize = (8 * Self::N) / Self::DIGIT_BITS
     const MAX_DIGIT: usize = (1 << Self::DIGIT_BITS) - 1
-    const DIGITS_PER_BYTE: usize = 8 / Self::DIGIT_BITS
     const CHAIN_STEPS: usize = Self::CHAINS * Self::MAX_DIGIT - Self::TARGET_SUM
 
-    // CTFE SWAR constants for branchless digit summation.
+    // CTFE SWAR constants for branchless digit summation and ordering.
     const SHIFT_DOWN: u256 = ((32 - Self::N) * 8) as u256
+    const MASK_1: u256 = repeat_byte(byte: 0x55, count: Self::N)
     const MASK_2: u256 = repeat_byte(byte: 0x33, count: Self::N)
     const MASK_4: u256 = repeat_byte(byte: 0x0f, count: Self::N)
     const MUL_ONES_8: u256 = repeat_byte(byte: 0x01, count: Self::N)
@@ -355,6 +354,25 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
         i += 1
     }
     sum
+}
+
+/// Reorder `W::LEAST_FIRST` digits within each byte into MSB-first order so
+/// `wots_complete` consumes every scheme with one shift-and-extract loop.
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn wots_normalize_digits<W: WotsParams>(digest: Digest<W::N>) -> u256 {
+    if !W::LEAST_FIRST || W::DIGIT_BITS == 8 {
+        return digest.raw
+    }
+    var d = digest.raw >> W::SHIFT_DOWN
+    d = ((d & W::MASK_4) << 4) | ((d >> 4) & W::MASK_4)
+    if W::DIGIT_BITS <= 2 {
+        d = ((d & W::MASK_2) << 2) | ((d >> 2) & W::MASK_2)
+    }
+    if W::DIGIT_BITS == 1 {
+        d = ((d & W::MASK_1) << 1) | ((d >> 1) & W::MASK_1)
+    }
+    d << W::SHIFT_DOWN
 }
 
 pub(ingot) trait ChainStep<const N: usize> {
@@ -412,22 +430,14 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
     if wots_digit_sum<W>(digest) != W::TARGET_SUM {
         return Option::None
     }
-    var rem = digest.raw
+    var rem = wots_normalize_digits<W>(digest)
     let top_shift = (256 - W::DIGIT_BITS) as u256
     let step_shift = W::DIGIT_BITS as u256
     var comp = compression.cursor(offset: compression_offset)
     var chain: usize = 0
     while chain < W::CHAINS {
-        let digit: usize = if W::LEAST_FIRST {
-            let b = byte(pos: (chain / W::DIGITS_PER_BYTE) as u256, value: digest.raw)
-            let shift = ((chain % W::DIGITS_PER_BYTE) * W::DIGIT_BITS) as u256
-            let d: usize = (b >> shift).downcast_truncate()
-            d & W::MAX_DIGIT
-        } else {
-            let d: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            d
-        }
+        let digit: usize = (rem >> top_shift).downcast_truncate()
+        rem <<= step_shift
         var value = read_cursor_digest<W::N, C>(cursor: signature)
         if digit < W::MAX_DIGIT {
             domain.prepare_chain(chain)
