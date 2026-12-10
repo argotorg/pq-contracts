@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 5 )); then
+    printf 'Usage: %s SOLCORE STD_ROOT SOLC SONATINA OUTPUT_DIR [CONTRACT ...]\n' "$0" >&2
+    exit 2
+fi
+solcore=$1 std_root=$2 solc=$3 sonatina=$4 output=$5
+shift 5
+if (( $# == 0 )); then
+    set -- LeanXmss LeanSphincsV1 LeanSphincsV2 PrimitiveChecks
+fi
+source_dir=$(cd -- "$(dirname -- "$0")/src" && pwd)
+mkdir -p -- "$output/yul" "$output/sonatina"
+output=$(cd -- "$output" && pwd)
+
+for contract in "$@"; do
+    yul="$output/yul/$contract.yul"
+    ir="$output/sonatina/$contract.sntn"
+    "$solcore" "$source_dir/$contract.sol" --std-root "$std_root" --evm-version osaka \
+        --emit-yul="$yul" --emit-sonatina="$ir"
+
+    "$solc" --strict-assembly --optimize --optimize-runs 1000000 --bin "$yul" |
+        awk '/^Binary representation:/ {
+            if (getline == 1 && /^[0-9a-fA-F]+$/) {
+                printf "0x%s", $0
+                found++
+            }
+        } END { if (found != 1) exit 1 }' > "$output/yul/$contract.hex"
+
+    "$sonatina" build -O 2 "$ir"
+    { printf '0x'; od -An -tx1 -v "$output/sonatina/$contract.evm.bin" | tr -d ' \n'; } \
+        > "$output/sonatina/$contract.hex"
+done
