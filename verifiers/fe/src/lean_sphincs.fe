@@ -262,9 +262,8 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
     let step_shift = S::FORS_HEIGHT as u256
     let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
 
-    var opening: usize = 0
     var comp = compression.cursor(offset: S::PREFIX)
-    while opening < S::FORS_TREES {
+    for opening in 0..S::FORS_TREES {
         let leaf_idx: u64 = if S::FORS_TREES * S::FORS_HEIGHT <= 256 {
             let idx: u64 = (fors_bits >> top_shift).downcast_truncate()
             fors_bits <<= step_shift
@@ -290,7 +289,6 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
         )
         comp.write_word(value: root.raw)
         comp = comp.advance(delta: S::Wots::N)
-        opening += 1
     }
     Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
@@ -366,8 +364,7 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteC
         recover_fors<S, C>(tree, keypair, digest, signature: mut cursor)
     }
 
-    var layer_idx: usize = 0
-    while layer_idx < S::LAYERS {
+    for layer_idx in 0..S::LAYERS {
         let height = layer_height<S>(layer: layer_idx)
         let leaf_index = index & low_mask(bits: height)
         let shift: u64 = height.downcast_unchecked()
@@ -419,7 +416,6 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteC
                 signature: mut cursor,
             )
         }
-        layer_idx += 1
     }
     current == root
 }

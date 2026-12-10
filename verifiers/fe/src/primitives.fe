@@ -434,8 +434,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
     let top_shift = (256 - W::DIGIT_BITS) as u256
     let step_shift = W::DIGIT_BITS as u256
     var comp = compression.cursor(offset: compression_offset)
-    var chain: usize = 0
-    while chain < W::CHAINS {
+    for chain in 0..W::CHAINS {
         let digit: usize = (rem >> top_shift).downcast_truncate()
         rem <<= step_shift
         var value = read_cursor_digest<W::N, C>(cursor: signature)
@@ -453,7 +452,6 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
         comp.write_word(value: value.raw)
         comp = comp.advance(delta: W::N)
         signature = signature.advance(delta: W::N)
-        chain += 1
     }
     Option::Some(
         Digest<W::N>::from_raw(raw: compression.keccak(len: compression_offset + W::CHAINS * W::N)),
