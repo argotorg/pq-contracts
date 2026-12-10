@@ -63,36 +63,41 @@ impl SchemeParams<Xmss> {
 }
 
 impl XmssHash<Xmss> {
-    function stepHash(p: Proxy<Xmss>, seed: word, leafIndex: word, work: word, chain: word, step: word, value: word)
+    function stepHash(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word, chain: word, step: word, value: word)
     returns (word)
     {
-        let payload = begin(work, seed, 16, xmssAddress(1, step, 0, leafIndex), 16);
-        mstore(payload, value);
+        let buf: word = scratch.shortBuf;
+        mstore(buf + 16, xmssAddress(1, step, 0, leafIndex));
+        mstore(buf + 32, value);
         // LE128(chain), with the chain index below 64.
-        mstore(payload + 16, shl(248, chain));
-        return prefix(keccak256(work, 64), 16);
+        mstore(buf + 48, shl(248, chain));
+        return keccak256(buf, 64);
     }
 
-    function parentHash(p: Proxy<Xmss>, seed: word, work: word, height: word, index: word, left: word, right: word)
+    function parentHash(p: Proxy<Xmss>, scratch: Scratch, height: word, index: word, left: word, right: word)
     returns (word)
     {
-        let payload = begin(work, seed, 16, xmssAddress(3, 0, height, index), 16);
-        mstore(payload, left);
-        mstore(payload + 16, right);
-        return prefix(keccak256(work, 64), 16);
+        let buf: word = scratch.shortBuf;
+        mstore(buf + 16, xmssAddress(3, 0, height, index));
+        mstore(buf + 32, left);
+        mstore(buf + 48, right);
+        return keccak256(buf, 64);
     }
 
-    function messageHash(p: Proxy<Xmss>, seed: word, leafIndex: word, work: word, message: word, randomizer: word)
+    function messageHash(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word, message: word, randomizer: word)
     returns (word)
     {
-        let payload = begin(work, seed, 16, xmssAddress(12, 0, 0, leafIndex), 16);
-        mstore(payload, mload(message));
-        mstore(payload + 32, randomizer);
-        return keccak256(work, 80);
+        let buf: word = scratch.shortBuf;
+        mstore(buf + 16, xmssAddress(12, 0, 0, leafIndex));
+        mstore(buf + 32, mload(message));
+        mstore(buf + 64, randomizer);
+        return keccak256(buf, 80);
     }
 
-    function leafPrefix(p: Proxy<Xmss>, seed: word, leafIndex: word, compression: word) returns (word) {
-        return begin(compression, seed, 16, xmssAddress(2, 0, 0, leafIndex), 16);
+    function leafPrefix(p: Proxy<Xmss>, scratch: Scratch, leafIndex: word) returns (word) {
+        let buf: word = scratch.leafBuf;
+        mstore(buf + 16, xmssAddress(2, 0, 0, leafIndex));
+        return buf + 32;
     }
 }
 
@@ -101,7 +106,7 @@ function parseXmssSignature<s>(p: Proxy<s>, sigPtr: word) returns (XmssSignature
     let chains: word = chainsCount(p);
     let height: word = SchemeParams.treeHeight(p);
     let leafIndex: word = reverse32(shr(224, mload(sigPtr)));
-    let randomizer: word = readPrefix(sigPtr + 4, width);
+    let randomizer: word = mload(sigPtr + 4);
     let chainsStart: word = sigPtr + 4 + width;
     let pathStart: word = chainsStart + chains * width;
     return XmssSignature(leafIndex, randomizer, WotsOpening(chainsStart), MerklePath(pathStart, height));
@@ -122,8 +127,8 @@ function parseXmssRequest<s>(
         return .Nothing;
     }
     let keyPtr: word = MemoryPointer.ptr(key);
-    let root: word = readPrefix(keyPtr, width);
-    let seed: word = readPrefix(keyPtr + width, width);
+    let root: word = mload(keyPtr);
+    let seed: word = mload(keyPtr + width);
     let sig: XmssSignature = parseXmssSignature(p, MemoryPointer.ptr(signature));
     return .Just(XmssRequest(PublicKey(seed, root), MemoryPointer.ptr(message), sig));
 }
@@ -140,21 +145,18 @@ function verifyXmss<s>(
             return false;
         }
         case .Just(req) {
-            let width: word = SchemeParams.digestWidth(p);
-            let chains: word = chainsCount(p);
-            let work: word = allocate_memory(80 + 32);
+            let scratch: Scratch = allocateScratch(p, req.key.seed);
             let digest: word = XmssHash.messageHash(
-                p, req.key.seed, req.signature.leafIndex, work, req.message, req.signature.randomizer
+                p, scratch, req.signature.leafIndex, req.message, req.signature.randomizer
             );
-            let compression: word = allocate_memory(width + SchemeParams.addressLength(p) + chains * width + 32);
-            let end: word = XmssHash.leafPrefix(p, req.key.seed, req.signature.leafIndex, compression);
-            match (recoverWotsLeaf(p, req.key.seed, req.signature.leafIndex, digest, req.signature.wots, work, compression, end)) {
+            let end: word = XmssHash.leafPrefix(p, scratch, req.signature.leafIndex);
+            match (recoverWotsLeaf(p, scratch, req.signature.leafIndex, digest, req.signature.wots, end)) {
                 case .Nothing {
                     return false;
                 }
                 case .Just(leaf) {
-                    let computed: word = foldMerklePath(p, req.key.seed, work, req.signature.path, leaf, req.signature.leafIndex);
-                    return computed == req.key.root;
+                    let computed: word = foldMerklePath(p, scratch, req.signature.path, leaf, req.signature.leafIndex);
+                    return digestsEqual(p, computed, req.key.root);
                 }
             }
         }

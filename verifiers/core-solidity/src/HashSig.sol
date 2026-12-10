@@ -20,6 +20,7 @@ export {
     DigitOrder(*),
     ChildSide(*),
     PublicKey(*),
+    Scratch(*),
     WotsOpening(*),
     MerklePath(*),
     SchemeParams,
@@ -28,6 +29,8 @@ export {
     chainLast,
     keyLength,
     validateSchemeParams,
+    allocateScratch,
+    digestsEqual,
     schemeDigit,
     childSide,
     recoverWotsLeaf,
@@ -74,6 +77,11 @@ struct PublicKey {
     root: word;
 }
 
+struct Scratch {
+    shortBuf: word;
+    leafBuf: word;
+}
+
 struct WotsOpening {
     chains: word;
 }
@@ -96,13 +104,13 @@ trait SchemeParams<s> {
 }
 
 trait XmssHash<s> where s: SchemeParams {
-    function stepHash(p: Proxy<s>, seed: word, leafIndex: word, work: word, chain: word, step: word, value: word)
+    function stepHash(p: Proxy<s>, scratch: Scratch, leafIndex: word, chain: word, step: word, value: word)
     returns (word);
-    function parentHash(p: Proxy<s>, seed: word, work: word, height: word, index: word, left: word, right: word)
+    function parentHash(p: Proxy<s>, scratch: Scratch, height: word, index: word, left: word, right: word)
     returns (word);
-    function messageHash(p: Proxy<s>, seed: word, leafIndex: word, work: word, message: word, randomizer: word)
+    function messageHash(p: Proxy<s>, scratch: Scratch, leafIndex: word, message: word, randomizer: word)
     returns (word);
-    function leafPrefix(p: Proxy<s>, seed: word, leafIndex: word, compression: word) returns (word);
+    function leafPrefix(p: Proxy<s>, scratch: Scratch, leafIndex: word) returns (word);
 }
 
 function chainsCount<s>(p: Proxy<s>) returns (word) where s: SchemeParams {
@@ -115,6 +123,27 @@ function chainLast<s>(p: Proxy<s>) returns (word) where s: SchemeParams {
 
 function keyLength<s>(p: Proxy<s>) returns (word) where s: SchemeParams {
     return 2 * SchemeParams.digestWidth(p);
+}
+
+// Allocate one pre-seeded scratchpad holding both the short tweakable-hash
+// region (160 bytes) and the leaf/compression buffer. Writing `seed` once
+// avoids re-storing it on every hash because address writes begin at `+width`.
+function allocateScratch<s>(p: Proxy<s>, seed: word) returns (Scratch) where s: SchemeParams {
+    let width: word = SchemeParams.digestWidth(p);
+    let addrLen: word = SchemeParams.addressLength(p);
+    let chains: word = chainsCount(p);
+    let shortCap: word = 160;
+    let leafCap: word = width + addrLen + chains * width + 32;
+    let shortBuf: word = allocate_memory(shortCap + leafCap);
+    let leafBuf: word = shortBuf + shortCap;
+    mstore(shortBuf, seed);
+    mstore(leafBuf, seed);
+    return Scratch(shortBuf, leafBuf);
+}
+
+function digestsEqual<s>(p: Proxy<s>, a: word, b: word) returns (bool) where s: SchemeParams {
+    let shift: word = (32 - SchemeParams.digestWidth(p)) * 8;
+    return shr(shift, a) == shr(shift, b);
 }
 
 function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemeParams {
@@ -199,12 +228,10 @@ function childSide(index: word) returns (ChildSide) {
 
 function recoverWotsLeaf<s>(
     p: Proxy<s>,
-    seed: word,
+    scratch: Scratch,
     leafIndex: word,
     digest: word,
     wots: WotsOpening,
-    work: word,
-    compression: word,
     end: word
 ) returns (Maybe<word>) where s: SchemeParams, s: XmssHash {
     let width: word = SchemeParams.digestWidth(p);
@@ -221,24 +248,23 @@ function recoverWotsLeaf<s>(
     let cursor: word = end;
     let chain: word = 0;
     while (chain < chains) {
-        let value: word = readPrefix(wots.chains + chain * width, width);
+        let value: word = mload(wots.chains + chain * width);
         let step: word = shr(256 - bits, rem);
         rem = shl(bits, rem);
         while (step < last) {
-            value = XmssHash.stepHash(p, seed, leafIndex, work, chain, step, value);
+            value = XmssHash.stepHash(p, scratch, leafIndex, chain, step, value);
             step = step + 1;
         }
         mstore(cursor, value);
         cursor = cursor + width;
         chain = chain + 1;
     }
-    return .Just(prefix(keccak256(compression, cursor - compression), width));
+    return .Just(keccak256(scratch.leafBuf, cursor - scratch.leafBuf));
 }
 
 function foldMerklePath<s>(
     p: Proxy<s>,
-    seed: word,
-    work: word,
+    scratch: Scratch,
     path: MerklePath,
     leaf: word,
     leafIndex: word
@@ -248,15 +274,15 @@ function foldMerklePath<s>(
     let index: word = leafIndex;
     let level: word = 0;
     while (level < path.height) {
-        let sibling: word = readPrefix(path.siblings + level * width, width);
+        let sibling: word = mload(path.siblings + level * width);
         let side: ChildSide = childSide(index);
         index = shr(1, index);
         match (side) {
             case .Left {
-                node = XmssHash.parentHash(p, seed, work, level + 1, index, node, sibling);
+                node = XmssHash.parentHash(p, scratch, level + 1, index, node, sibling);
             }
             case .Right {
-                node = XmssHash.parentHash(p, seed, work, level + 1, index, sibling, node);
+                node = XmssHash.parentHash(p, scratch, level + 1, index, sibling, node);
             }
         }
         level = level + 1;
