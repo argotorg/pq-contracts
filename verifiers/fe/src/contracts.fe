@@ -195,17 +195,14 @@ pub msg Verify36 {
 }
 
 const NODE_LEN: usize = sphincs_v2::PUBLIC_KEY_LEN / 2
-const NODE_PADDING_BITS: u256 = ((32 - NODE_LEN) * 8) as u256
-const TAIL_PADDING_BITS: u256 = ((64 - sphincs_v2::MESSAGE_LEN) * 8) as u256
+const NODE_BITS: u256 = (NODE_LEN * 8) as u256
+const TAIL_BITS: u256 = ((sphincs_v2::MESSAGE_LEN - 32) * 8) as u256
 
 pub contract LeanSphincsV2Verifier {
     recv Verify36 {
         Verify { seed, root, message, tail, signature } -> bool {
             // The reference ABI uses zero-padded words for these three fields.
-            if seed.val & ((1 << NODE_PADDING_BITS) - 1) != 0
-                || root.val & ((1 << NODE_PADDING_BITS) - 1) != 0
-                || tail.val & ((1 << TAIL_PADDING_BITS) - 1) != 0
-            {
+            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
                 return false
             }
             sphincs_v2::verify_slices(

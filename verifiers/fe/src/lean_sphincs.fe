@@ -217,8 +217,8 @@ impl<S: SphincsParams> NodeStep<S::Wots::N> for Domain<S> {
 #[arithmetic(unchecked)]
 #[inline(always)]
 fn low_mask(bits: usize) -> u64 {
-    let shift: u64 = (64 - bits).downcast_unchecked()
-    !(0 as u64) >> shift
+    let shift: u64 = bits.downcast_unchecked()
+    ((1 as u64) << shift) - 1
 }
 
 // Read an MSB-first field of 1..=64 bits from the two Keccak blocks.
@@ -233,8 +233,8 @@ fn digest_bits(digest: (u256, u256), offset: usize, width: usize) -> u64 {
     } else {
         (digest.0 << (end - 256) as u256) | (digest.1 >> (512 - end) as u256)
     }
-    let low: u64 = value.downcast_truncate()
-    low & low_mask(bits: width)
+    let mask: u256 = !(0 as u256) >> (256 - width) as u256
+    (value & mask).downcast_unchecked()
 }
 
 #[arithmetic(unchecked)]
@@ -298,12 +298,12 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
 #[arithmetic(unchecked)]
 #[inline(always)]
 fn layer_height<S: SphincsParams>(layer: usize) -> usize {
-    if layer == 0 {
-        S::LAYER_HEIGHTS[0]
+    if layer == 2 {
+        S::LAYER_HEIGHTS[2]
     } else if layer == 1 {
         S::LAYER_HEIGHTS[1]
     } else {
-        S::LAYER_HEIGHTS[2]
+        S::LAYER_HEIGHTS[0]
     }
 }
 
@@ -354,13 +354,10 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteC
     work.write_digest(offset: 0, value: seed)
     compression.write_digest(offset: 0, value: seed)
 
-    let tree = digest_bits(digest, offset: 8 * S::FORS_DIGEST_BYTES, width: 8 * S::TREE_BYTES)
-        & low_mask(bits: S::TREE_BITS)
-    let leaf = digest_bits(
-        digest,
-        offset: 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES),
-        width: 8 * S::LEAF_BYTES,
-    ) & low_mask(bits: S::BOTTOM_HEIGHT)
+    let tree_end = 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES)
+    let tree = digest_bits(digest, offset: tree_end - S::TREE_BITS, width: S::TREE_BITS)
+    let leaf_end = tree_end + 8 * S::LEAF_BYTES
+    let leaf = digest_bits(digest, offset: leaf_end - S::BOTTOM_HEIGHT, width: S::BOTTOM_HEIGHT)
     let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
     var index = (tree << bottom_height) | leaf
 
