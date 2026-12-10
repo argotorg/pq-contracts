@@ -149,7 +149,7 @@ fn lean_root_bit() -> (Bytes, Bytes, Bytes, bool) {
 
 pub const SPHINCS_V2_CASES: usize = 29
 
-pub fn sphincs_v2_case(_ index: usize) -> (Bytes, Bytes, Bytes, bool) {
+pub fn sphincs_v2_case(index: usize) -> (Bytes, Bytes, Bytes, bool) {
     match index {
         0 => python_key0_0(),
         1 => python_key0_1(),

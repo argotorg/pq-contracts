@@ -24,31 +24,31 @@ const LEAF: u8 = 2
 const NODE: u8 = 3
 const MESSAGE: u8 = 12
 
-const fn xmss_tag(_ tag: u8) -> u256 {
+const fn xmss_tag(tag: u8) -> u256 {
     (tag as u256) << 192
 }
 
-const MSG_TAG: u256 = xmss_tag(MESSAGE)
-const LEAF_TAG: u256 = xmss_tag(LEAF)
-const CHAIN_TAG: u256 = xmss_tag(CHAIN)
-const NODE_TAG: u256 = xmss_tag(NODE)
+const MSG_TAG: u256 = xmss_tag(tag: MESSAGE)
+const LEAF_TAG: u256 = xmss_tag(tag: LEAF)
+const CHAIN_TAG: u256 = xmss_tag(tag: CHAIN)
+const NODE_TAG: u256 = xmss_tag(tag: NODE)
 
 const fn valid_xmss(
-    _ width: usize,
-    _ address_len: usize,
-    _ height: usize,
-    _ message_len: usize,
-    _ sig_len: usize,
-    _ expected_sig_len: usize,
-    _ perms: usize,
-    _ expected_perms: usize,
+    digest_len: usize,
+    address_len: usize,
+    height: usize,
+    message_len: usize,
+    signature_len: usize,
+    expected_signature_len: usize,
+    permutations: usize,
+    expected_permutations: usize,
 ) -> bool {
-    width > 0 && width <= 32
+    digest_len > 0 && digest_len <= 32
         && address_len == 16
         && height > 0 && height <= 32
         && message_len == 32
-        && sig_len == expected_sig_len
-        && perms == expected_perms
+        && signature_len == expected_signature_len
+        && permutations == expected_permutations
 }
 
 pub(ingot) trait XmssParams {
@@ -69,9 +69,9 @@ pub(ingot) trait XmssParams {
     const MESSAGE_INPUT_LEN: usize = Self::PREFIX_LEN + Self::MESSAGE_LEN + Self::Wots::N
     const LEAF_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::CHAINS * Self::Wots::N
     const STEP_INPUT_LEN: usize = Self::PREFIX_LEN + 2 * Self::Wots::N
-    const VERIFY_PERMUTATIONS: usize = permutations(Self::MESSAGE_INPUT_LEN)
-        + permutations(Self::LEAF_INPUT_LEN)
-        + (Self::Wots::CHAIN_STEPS + Self::HEIGHT) * permutations(Self::STEP_INPUT_LEN)
+    const VERIFY_PERMUTATIONS: usize = permutations(bytes: Self::MESSAGE_INPUT_LEN)
+        + permutations(bytes: Self::LEAF_INPUT_LEN)
+        + (Self::Wots::CHAIN_STEPS + Self::HEIGHT) * permutations(bytes: Self::STEP_INPUT_LEN)
 }
 
 pub(ingot) struct Parameters {}
@@ -96,18 +96,18 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
     #[inline(always)]
     fn step_hash(
         self,
-        _ chain: usize,
-        _ from: usize,
-        _ value: Digest<X::Wots::N>,
+        chain: usize,
+        from: usize,
+        value: Digest<X::Wots::N>,
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
         // Spec §A.4: LE32(e) || 0^3 || (CHAIN | (from << 5)) || 0^8.
-        work.write_word(offset: X::Wots::N, self.chain_base | ((from as u256) << 197))
-        work.write_word(offset: X::PREFIX_LEN, value.raw)
+        work.write_word(offset: X::Wots::N, value: self.chain_base | ((from as u256) << 197))
+        work.write_word(offset: X::PREFIX_LEN, value: value.raw)
         // Spec §A.4: LE128(chain), with chain < 256.
-        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, (chain as u256) << 248)
-        Digest<X::Wots::N>::from_raw(work.keccak(X::STEP_INPUT_LEN))
+        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: (chain as u256) << 248)
+        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
 
@@ -115,10 +115,10 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     #[inline(always)]
     fn node_hash(
         self,
-        _ height: usize,
-        _ index: u64,
-        _ left: Digest<X::Wots::N>,
-        _ right: Digest<X::Wots::N>,
+        height: usize,
+        index: u64,
+        left: Digest<X::Wots::N>,
+        right: Digest<X::Wots::N>,
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
@@ -126,27 +126,27 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
         let idx32: u32 = index.downcast_unchecked()
         let idx_le = (swap_bytes(idx32) as u256) << 224
         let addr = idx_le | ((height as u256) << 216) | NODE_TAG
-        work.write_word(offset: X::Wots::N, addr)
-        work.write_word(offset: X::PREFIX_LEN, left.raw)
-        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, right.raw)
-        Digest<X::Wots::N>::from_raw(work.keccak(X::STEP_INPUT_LEN))
+        work.write_word(offset: X::Wots::N, value: addr)
+        work.write_word(offset: X::PREFIX_LEN, value: left.raw)
+        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: right.raw)
+        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
 
 pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlice>(
-    _ public_key: K,
-    _ message: M,
-    _ signature: S,
+    public_key: K,
+    message: M,
+    signature: S,
 ) -> bool
     where valid_xmss(
-        X::Wots::N,
-        X::ADDRESS_LEN,
-        X::HEIGHT,
-        X::MESSAGE_LEN,
-        X::SIGNATURE_LEN,
-        X::EXPECTED_SIGNATURE_LEN,
-        X::VERIFY_PERMUTATIONS,
-        X::EXPECTED_PERMUTATIONS,
+        digest_len: X::Wots::N,
+        address_len: X::ADDRESS_LEN,
+        height: X::HEIGHT,
+        message_len: X::MESSAGE_LEN,
+        signature_len: X::SIGNATURE_LEN,
+        expected_signature_len: X::EXPECTED_SIGNATURE_LEN,
+        permutations: X::VERIFY_PERMUTATIONS,
+        expected_permutations: X::EXPECTED_PERMUTATIONS,
     )
 {
     if public_key.len() != X::PUBLIC_KEY_LEN
@@ -156,34 +156,34 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
         return false
     }
 
-    let root = read_slice_digest<X::Wots::N, K>(public_key, 0)
-    let seed = read_slice_digest<X::Wots::N, K>(public_key, X::Wots::N)
-    let raw_index: u32 = (signature.read_word_prefix(0, X::INDEX_LEN) >> 224).downcast_truncate()
+    let root = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: 0)
+    let seed = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: X::Wots::N)
+    let raw_index: u32 = (signature.read_word_prefix(offset: 0) >> 224).downcast_truncate()
     let leaf_index_le = (raw_index as u256) << 224
-    let leaf_index = swap_bytes(raw_index)
+    let leaf_index = swap_bytes(raw_index) as u64
 
     var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
-    work.write_digest(offset: 0, seed)
-    work.write_word(offset: X::Wots::N, leaf_index_le | MSG_TAG)
-    work.write_word(offset: X::PREFIX_LEN, message.read_word_prefix(0, X::MESSAGE_LEN))
+    work.write_digest(offset: 0, value: seed)
+    work.write_word(offset: X::Wots::N, value: leaf_index_le | MSG_TAG)
+    work.write_word(offset: X::PREFIX_LEN, value: message.read_word_prefix(offset: 0))
     work.write_digest(
         offset: X::PREFIX_LEN + X::MESSAGE_LEN,
-        read_slice_digest<X::Wots::N, S>(signature, X::INDEX_LEN),
+        value: read_slice_digest<X::Wots::N, S>(bytes: signature, offset: X::INDEX_LEN),
     )
-    let digest = work.digest<X::Wots::N>(X::MESSAGE_INPUT_LEN)
+    let digest = work.digest<X::Wots::N>(len: X::MESSAGE_INPUT_LEN)
 
     var compression = Scratch<X::LEAF_INPUT_LEN>::new()
-    compression.write_digest(offset: 0, seed)
-    compression.write_word(offset: X::Wots::N, leaf_index_le | LEAF_TAG)
+    compression.write_digest(offset: 0, value: seed)
+    compression.write_word(offset: X::Wots::N, value: leaf_index_le | LEAF_TAG)
 
     let domain = Domain<X> { chain_base: leaf_index_le | CHAIN_TAG }
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<X::Wots, Domain<X>, S>(
             digest,
             signature,
-            X::CHAINS_OFFSET,
+            chains_offset: X::CHAINS_OFFSET,
             domain,
-            X::PREFIX_LEN,
+            compression_offset: X::PREFIX_LEN,
         )
     }
     let Option::Some(leaf) = leaf_opt else { return false }
@@ -192,22 +192,22 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteSlic
         merkle_fold<X::Wots::N, Domain<X>, S>(
             domain,
             leaf,
-            leaf_index as u64,
-            X::HEIGHT,
+            leaf_index,
+            height: X::HEIGHT,
             signature,
-            X::PATH_OFFSET,
+            path_offset: X::PATH_OFFSET,
         )
     } == root
 }
 
 pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
-    _ public_key: K,
-    _ message: M,
-    _ signature: S,
+    public_key: K,
+    message: M,
+    signature: S,
 ) -> bool {
     verify_with<Parameters, K, M, S>(public_key, message, signature)
 }
 
-pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
+pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
     verify_with<Parameters, MemSpan, MemSpan, MemSpan>(public_key, message, signature)
 }

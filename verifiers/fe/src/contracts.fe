@@ -4,7 +4,7 @@ use core::Copy
 use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, Decode, Encode}
 use std::abi::{Bytes32, SolCompat}
 use std::evm::CallData
-use ingot::{lean_xmss, primitives::ByteSlice, sphincs_v1, sphincs_v2}
+use ingot::{lean_xmss, primitives::{ByteCopy, ByteSlice}, sphincs_v1, sphincs_v2}
 
 /// Zero-copy Solidity ABI `bytes` view over EVM calldata.
 /// Validates ABI length and bounds during decoding without copying the payload
@@ -70,7 +70,6 @@ impl<A: Abi> Decode<A> for CalldataBytes {
 
 impl<A: Abi> Encode<A> for CalldataBytes {
     fn encode(self, _ out: AbiFrame) {
-        let _ = self
         core::panic()
     }
 }
@@ -83,14 +82,15 @@ impl ByteSlice for CalldataBytes {
 
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
-        let _ = width
+    fn read_word_prefix(self, offset: usize) -> u256 {
         CallData::new().word_at(self.start + offset as u256)
     }
+}
 
+impl ByteCopy for CalldataBytes {
     #[arithmetic(unchecked)]
     #[inline(always)]
-    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
+    unsafe fn copy_to_mem(self, dest: *u8, offset: usize, len: usize) {
         CallData::new().copy_to_memory_unchecked(
             dest,
             src_offset: self.start + offset as u256,
@@ -114,15 +114,8 @@ impl ByteSlice for WordBytes {
 
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
-        let _ = width
+    fn read_word_prefix(self, offset: usize) -> u256 {
         self.word << ((offset * 8) as u256)
-    }
-
-    #[inline(always)]
-    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
-        let _ = (self, dest, offset, len)
-        core::panic()
     }
 }
 
@@ -143,8 +136,7 @@ impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOT
 
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
-        let _ = width
+    fn read_word_prefix(self, offset: usize) -> u256 {
         if offset == 0 {
             self.first
         } else if offset == SPLIT {
@@ -152,12 +144,6 @@ impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOT
         } else {
             core::panic()
         }
-    }
-
-    #[inline(always)]
-    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
-        let _ = (self, dest, offset, len)
-        core::panic()
     }
 }
 
@@ -170,8 +156,8 @@ pub contract LeanXmssVerifier {
     recv Verify32 {
         Verify { key, message, signature } -> bool {
             lean_xmss::verify_slices(
-                WordBytes { word: key.val },
-                WordBytes { word: message.val },
+                public_key: WordBytes { word: key.val },
+                message: WordBytes { word: message.val },
                 signature,
             )
         }
@@ -182,8 +168,8 @@ pub contract LeanSphincsV1Verifier {
     recv Verify32 {
         Verify { key, message, signature } -> bool {
             sphincs_v1::verify_slices(
-                WordBytes { word: key.val },
-                WordBytes { word: message.val },
+                public_key: WordBytes { word: key.val },
+                message: WordBytes { word: message.val },
                 signature,
             )
         }
@@ -216,11 +202,11 @@ pub contract LeanSphincsV2Verifier {
                 return false
             }
             sphincs_v2::verify_slices(
-                SplitWords<NODE_LEN, { sphincs_v2::PUBLIC_KEY_LEN }> {
+                public_key: SplitWords<NODE_LEN, { sphincs_v2::PUBLIC_KEY_LEN }> {
                     first: seed.val,
                     second: root.val,
                 },
-                SplitWords<32, { sphincs_v2::MESSAGE_LEN }> {
+                message: SplitWords<32, { sphincs_v2::MESSAGE_LEN }> {
                     first: message.val,
                     second: tail.val,
                 },
@@ -239,7 +225,7 @@ pub msg VerifyBytes {
 pub contract LeanXmssBytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            lean_xmss::verify_slices(key, message, signature)
+            lean_xmss::verify_slices(public_key: key, message, signature)
         }
     }
 }
@@ -247,7 +233,7 @@ pub contract LeanXmssBytesVerifier {
 pub contract LeanSphincsV1BytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            sphincs_v1::verify_slices(key, message, signature)
+            sphincs_v1::verify_slices(public_key: key, message, signature)
         }
     }
 }
@@ -255,7 +241,7 @@ pub contract LeanSphincsV1BytesVerifier {
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            sphincs_v2::verify_slices(key, message, signature)
+            sphincs_v2::verify_slices(public_key: key, message, signature)
         }
     }
 }

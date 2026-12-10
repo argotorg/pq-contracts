@@ -63,7 +63,7 @@ END {
     vector("lean_sum_341", lean["highPublicKey"], msg, sum341, "false")
     vector("lean_root_bit", lean["rootBitPublicKey"], msg, lean["rootBitSignature"], "false")
     printf "pub const SPHINCS_V2_CASES: usize = %s\n\n", count
-    print "pub fn sphincs_v2_case(_ index: usize) -> (Bytes, Bytes, Bytes, bool) {"
+    print "pub fn sphincs_v2_case(index: usize) -> (Bytes, Bytes, Bytes, bool) {"
     print "    match index {"
     for (i = 1; i <= count; i++) printf "        %s => %s(),\n", i - 1, names[i]
     print "        _ => core::panic(),"

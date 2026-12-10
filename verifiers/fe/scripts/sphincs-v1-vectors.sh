@@ -52,7 +52,7 @@ NR == 2 {
 END {
     if (count != 26) exit 1
     print "pub const SPHINCS_V1_CASES: usize = 27\n"
-    print "pub fn sphincs_v1_case(_ index: usize) -> (Bytes, Bytes, Bytes, bool) {"
+    print "pub fn sphincs_v1_case(index: usize) -> (Bytes, Bytes, Bytes, bool) {"
     print "    match index {"
     print "        0 => known_answer(),"
     for (i = 1; i <= count; i++) printf "        %s => %s(),\n", i, names[i]

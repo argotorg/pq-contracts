@@ -64,7 +64,7 @@ pub fn reject_digit_sum_134() -> (Bytes, Bytes, Bytes) {
 
 pub const XMSS_REJECT_COUNT: usize = 11
 
-pub fn xmss_reject(_ index: usize) -> (Bytes, Bytes, Bytes) {
+pub fn xmss_reject(index: usize) -> (Bytes, Bytes, Bytes) {
     match index {
         0 => reject_leaf_index(),
         1 => reject_randomizer(),

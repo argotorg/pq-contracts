@@ -11,11 +11,16 @@ use std::evm::ops::byte
 /// (native tests and library callers) with zero-copy EVM calldata views.
 pub(ingot) trait ByteSlice {
     fn len(self) -> usize
-    /// Return a `u256` whose high `width` bytes equal `self[offset..offset + width]`.
-    /// Low `32 - width` bytes are unspecified. Caller has validated input lengths.
-    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256
+    /// Return a `u256` whose high bytes start at `self[offset..]`, reading up
+    /// to 32 bytes. Bytes past the end of `self` are unspecified. Caller has
+    /// validated input lengths.
+    fn read_word_prefix(self, offset: usize) -> u256
+}
+
+/// Byte sequence that supports bulk copying into linear memory.
+pub(ingot) trait ByteCopy {
     /// Copy `len` bytes starting at `offset` into `dest`.
-    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize)
+    unsafe fn copy_to_mem(self, dest: *u8, offset: usize, len: usize)
 }
 
 impl ByteSlice for MemSpan {
@@ -25,30 +30,33 @@ impl ByteSlice for MemSpan {
     }
 
     #[inline(always)]
-    fn read_word_prefix(self, _ offset: usize, _ width: usize) -> u256 {
-        if width == 32 {
+    fn read_word_prefix(self, offset: usize) -> u256 {
+        let remaining = self.len() - offset
+        if remaining >= 32 {
             return unsafe { self.read_be_unchecked<u256>(offset) }
         }
-        if width == 16 {
-            return (unsafe { self.read_be_unchecked<u128>(offset) } as u256) << 128
-        }
-        if width == 18 {
+        if remaining == 18 {
             let hi = (unsafe { self.read_be_unchecked<u128>(offset) } as u256) << 128
             let lo = (unsafe { self.read_be_unchecked<u16>(offset + 16) } as u256) << 112
             return hi | lo
         }
-        if width == 4 {
+        if remaining == 16 {
+            return (unsafe { self.read_be_unchecked<u128>(offset) } as u256) << 128
+        }
+        if remaining == 4 {
             return (unsafe { self.read_be_unchecked<u32>(offset) } as u256) << 224
         }
         var result: u256 = 0
-        for i in 0..width {
+        for i in 0..remaining {
             result |= (self[offset + i] as u256) << ((31 - i) * 8) as u256
         }
         result
     }
+}
 
+impl ByteCopy for MemSpan {
     #[inline(always)]
-    unsafe fn copy_to_mem(self, _ dest: *u8, _ offset: usize, _ len: usize) {
+    unsafe fn copy_to_mem(self, dest: *u8, offset: usize, len: usize) {
         ptr::copy_raw(dest, source: ptr::offset_bytes(self.ptr(), offset), len)
     }
 }
@@ -66,7 +74,7 @@ impl<const N: usize> Digest<N> {
     pub(ingot) const SHIFT: u256 = ((32 - N) * 8) as u256
 
     #[inline(always)]
-    pub(ingot) fn from_raw(_ raw: u256) -> Self {
+    pub(ingot) fn from_raw(raw: u256) -> Self {
         Self { raw }
     }
 
@@ -84,8 +92,8 @@ impl<const N: usize> Eq for Digest<N> {
 }
 
 #[inline(always)]
-pub(ingot) fn read_slice_digest<const N: usize, B: ByteSlice>(_ bytes: B, _ offset: usize) -> Digest<N> {
-    Digest<N>::from_raw(bytes.read_word_prefix(offset, N))
+pub(ingot) fn read_slice_digest<const N: usize, B: ByteSlice>(bytes: B, offset: usize) -> Digest<N> {
+    Digest<N>::from_raw(raw: bytes.read_word_prefix(offset))
 }
 
 /// Fixed-capacity reusable preimage buffer with one trailing word of slack so
@@ -101,28 +109,40 @@ impl<const CAP: usize> Scratch<CAP> {
     }
 
     #[inline(always)]
-    pub(ingot) fn write_word(mut self, offset: usize, _ value: u256) {
+    pub(ingot) fn write_word(mut self, offset: usize, value: u256) {
         unsafe { self.buf.span().write_be_unchecked<u256>(offset, value) }
     }
 
     #[inline(always)]
-    pub(ingot) fn write_digest<const N: usize>(mut self, offset: usize, _ value: Digest<N>) {
-        self.write_word(offset, value.raw)
+    pub(ingot) fn write_digest<const N: usize>(mut self, offset: usize, value: Digest<N>) {
+        self.write_word(offset, value: value.raw)
     }
 
     #[inline(always)]
-    pub(ingot) fn copy_slice<B: ByteSlice>(mut self, offset: usize, _ src: B, _ src_offset: usize, _ len: usize) {
-        unsafe { src.copy_to_mem(ptr::offset_bytes(self.buf.ptr(), offset), src_offset, len) }
+    pub(ingot) fn copy_slice<B: ByteCopy>(
+        mut self,
+        offset: usize,
+        source: B,
+        source_offset: usize,
+        len: usize,
+    ) {
+        unsafe {
+            source.copy_to_mem(
+                dest: ptr::offset_bytes(self.buf.ptr(), offset),
+                offset: source_offset,
+                len,
+            )
+        }
     }
 
     #[inline(always)]
-    pub(ingot) fn keccak(self, _ len: usize) -> u256 {
+    pub(ingot) fn keccak(self, len: usize) -> u256 {
         keccak256(unsafe { MemSpan::from_raw_parts(ptr: self.buf.ptr(), len) })
     }
 
     #[inline(always)]
-    pub(ingot) fn digest<const N: usize>(self, _ len: usize) -> Digest<N> {
-        Digest<N>::from_raw(self.keccak(len))
+    pub(ingot) fn digest<const N: usize>(self, len: usize) -> Digest<N> {
+        Digest<N>::from_raw(raw: self.keccak(len))
     }
 }
 
@@ -130,43 +150,43 @@ impl<const CAP: usize> Scratch<CAP> {
 /// Merkle nodes, message digests). Distinct from `LeafBuf` so helper functions
 /// declare at the type level which buffer they may touch.
 pub(ingot) trait WorkBuf {
-    fn write_word(mut self, offset: usize, _ value: u256)
-    fn keccak(self, _ len: usize) -> u256
+    fn write_word(mut self, offset: usize, value: u256)
+    fn keccak(self, len: usize) -> u256
 }
 
 /// Effect capability for the long leaf-compression scratchpad (WOTS+C public
 /// key and FORS root compression).
 pub(ingot) trait LeafBuf {
-    fn write_word(mut self, offset: usize, _ value: u256)
-    fn keccak(self, _ len: usize) -> u256
+    fn write_word(mut self, offset: usize, value: u256)
+    fn keccak(self, len: usize) -> u256
 }
 
 impl<const CAP: usize> WorkBuf for Scratch<CAP> {
     #[inline(always)]
-    fn write_word(mut self, offset: usize, _ value: u256) {
+    fn write_word(mut self, offset: usize, value: u256) {
         self.write_word(offset, value)
     }
 
     #[inline(always)]
-    fn keccak(self, _ len: usize) -> u256 {
+    fn keccak(self, len: usize) -> u256 {
         self.keccak(len)
     }
 }
 
 impl<const CAP: usize> LeafBuf for Scratch<CAP> {
     #[inline(always)]
-    fn write_word(mut self, offset: usize, _ value: u256) {
+    fn write_word(mut self, offset: usize, value: u256) {
         self.write_word(offset, value)
     }
 
     #[inline(always)]
-    fn keccak(self, _ len: usize) -> u256 {
+    fn keccak(self, len: usize) -> u256 {
         self.keccak(len)
     }
 }
 
 /// Repeat a single byte `count` times into the low `count` bytes of a `u256`.
-pub(ingot) const fn repeat_byte(_ byte: u8, _ count: usize) -> u256 {
+pub(ingot) const fn repeat_byte(byte: u8, count: usize) -> u256 {
     var acc: u256 = 0
     var i: usize = 0
     while i < count {
@@ -177,7 +197,7 @@ pub(ingot) const fn repeat_byte(_ byte: u8, _ count: usize) -> u256 {
 }
 
 /// Repeat a 16-bit lane `count` times into the low `2 * count` bytes of a `u256`.
-pub(ingot) const fn repeat_u16(_ lane: u16, _ count: usize) -> u256 {
+pub(ingot) const fn repeat_u16(lane: u16, count: usize) -> u256 {
     var acc: u256 = 0
     var i: usize = 0
     while i < count {
@@ -188,12 +208,12 @@ pub(ingot) const fn repeat_u16(_ lane: u16, _ count: usize) -> u256 {
 }
 
 /// Compile-time consistency relation for a WOTS+C parameter set.
-pub(ingot) const fn valid_wots(_ n: usize, _ digit_bits: usize, _ target_sum: usize) -> bool {
-    n > 0 && n <= 32
+pub(ingot) const fn valid_wots(digest_len: usize, digit_bits: usize, target_sum: usize) -> bool {
+    digest_len > 0 && digest_len <= 32
         && (digit_bits == 1 || digit_bits == 2 || digit_bits == 4 || digit_bits == 8)
-        && ((8 * n) % digit_bits == 0)
+        && ((8 * digest_len) % digit_bits == 0)
         && target_sum > 0
-        && target_sum < (8 * n / digit_bits) * ((1 << digit_bits) - 1)
+        && target_sum < (8 * digest_len / digit_bits) * ((1 << digit_bits) - 1)
 }
 
 /// Compile-time WOTS+C parameter specification. Invalid combinations fail
@@ -204,7 +224,7 @@ pub(ingot) struct WotsSpec<
     const TARGET_SUM: usize,
     const LEAST_FIRST: bool,
 >
-    where valid_wots(N, DIGIT_BITS, TARGET_SUM)
+    where valid_wots(digest_len: N, digit_bits: DIGIT_BITS, target_sum: TARGET_SUM)
 {}
 
 pub(ingot) trait WotsParams {
@@ -220,11 +240,11 @@ pub(ingot) trait WotsParams {
 
     // CTFE SWAR constants for branchless digit summation.
     const SHIFT_DOWN: u256 = ((32 - Self::N) * 8) as u256
-    const MASK_2: u256 = repeat_byte(0x33, Self::N)
-    const MASK_4: u256 = repeat_byte(0x0f, Self::N)
-    const MUL_ONES_8: u256 = repeat_byte(0x01, Self::N)
-    const MASK_BYTE_PAIRS: u256 = repeat_u16(0x00ff, Self::N / 2)
-    const MUL_ONES_16: u256 = repeat_u16(0x0001, Self::N / 2)
+    const MASK_2: u256 = repeat_byte(byte: 0x33, count: Self::N)
+    const MASK_4: u256 = repeat_byte(byte: 0x0f, count: Self::N)
+    const MUL_ONES_8: u256 = repeat_byte(byte: 0x01, count: Self::N)
+    const MASK_BYTE_PAIRS: u256 = repeat_u16(lane: 0x00ff, count: Self::N / 2)
+    const MUL_ONES_16: u256 = repeat_u16(lane: 0x0001, count: Self::N / 2)
     const SUM_SHIFT_8: u256 = ((Self::N - 1) * 8) as u256
     const SUM_SHIFT_16: u256 = ((Self::N - 2) * 8) as u256
 }
@@ -245,7 +265,7 @@ impl<
 /// Uses compile-time SWAR masks for 2-bit and 4-bit digits.
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn wots_digit_sum<W: WotsParams>(_ digest: Digest<W::N>) -> usize {
+pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
     if W::DIGIT_BITS == 2 && W::N <= 21 {
         let d = digest.raw >> W::SHIFT_DOWN
         let p = (d & W::MASK_2) + ((d >> 2) & W::MASK_2)
@@ -275,31 +295,31 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(_ digest: Digest<W::N>) -> usize {
 }
 
 pub(ingot) trait ChainStep<const N: usize> {
-    fn step_hash(self, _ chain: usize, _ from: usize, _ value: Digest<N>) -> Digest<N>
+    fn step_hash(self, chain: usize, from: usize, value: Digest<N>) -> Digest<N>
         uses (work: mut WorkBuf)
 }
 
 pub(ingot) trait NodeStep<const N: usize> {
     fn node_hash(
         self,
-        _ height: usize,
-        _ index: u64,
-        _ left: Digest<N>,
-        _ right: Digest<N>,
+        height: usize,
+        index: u64,
+        left: Digest<N>,
+        right: Digest<N>,
     ) -> Digest<N>
         uses (work: mut WorkBuf)
 }
 
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
-/// writing each endpoint into `compression` starting at `comp_offset` and
-/// hashing `comp_offset + W::CHAINS * W::N` bytes.
+/// writing each endpoint into `compression` starting at `compression_offset`
+/// and hashing `compression_offset + W::CHAINS * W::N` bytes.
 #[arithmetic(unchecked)]
 pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
-    _ digest: Digest<W::N>,
-    _ signature: B,
-    _ chains_offset: usize,
-    _ domain: H,
-    _ comp_offset: usize,
+    digest: Digest<W::N>,
+    signature: B,
+    chains_offset: usize,
+    domain: H,
+    compression_offset: usize,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
@@ -322,26 +342,28 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, B: ByteSlice>(
             d
         }
         let delta = chain * W::N
-        var value = read_slice_digest<W::N, B>(signature, chains_offset + delta)
+        var value = read_slice_digest<W::N, B>(bytes: signature, offset: chains_offset + delta)
         var from = digit
         while from < W::MAX_DIGIT {
             value = domain.step_hash(chain, from, value)
             from += 1
         }
-        compression.write_word(offset: comp_offset + delta, value.raw)
+        compression.write_word(offset: compression_offset + delta, value: value.raw)
         chain += 1
     }
-    Option::Some(Digest<W::N>::from_raw(compression.keccak(comp_offset + W::CHAINS * W::N)))
+    Option::Some(
+        Digest<W::N>::from_raw(raw: compression.keccak(len: compression_offset + W::CHAINS * W::N)),
+    )
 }
 
 #[arithmetic(unchecked)]
 pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, B: ByteSlice>(
-    _ domain: H,
-    _ leaf: Digest<N>,
-    _ leaf_index: u64,
-    _ height: usize,
-    _ signature: B,
-    _ path_offset: usize,
+    domain: H,
+    leaf: Digest<N>,
+    leaf_index: u64,
+    height: usize,
+    signature: B,
+    path_offset: usize,
 ) -> Digest<N>
     uses (work: mut WorkBuf)
 {
@@ -349,22 +371,22 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, B: ByteSlice>(
     var index = leaf_index
     var level: usize = 0
     while level < height {
-        let sibling = read_slice_digest<N, B>(signature, path_offset + level * N)
+        let sibling = read_slice_digest<N, B>(bytes: signature, offset: path_offset + level * N)
         let right_child = index & 1 == 1
         index >>= 1
         let (left, right) = if right_child { (sibling, node) } else { (node, sibling) }
         level += 1
-        node = domain.node_hash(level, index, left, right)
+        node = domain.node_hash(height: level, index, left, right)
     }
     node
 }
 
-// leanXMSS spec §A.4: LE32(lo) || LE24(hi) || (tag | step << 5) || zeroes.
-pub(ingot) fn xmss_address(_ tag: u8, _ step: u8, _ hi: u32, _ lo: u32) -> u256 {
-    let fields = (lo as u64) | (((hi & 0xffffff) as u64) << 32)
+// leanXMSS spec §A.4: LE32(low) || LE24(high) || (tag | step << 5) || zeroes.
+pub(ingot) fn xmss_address(tag: u8, step: u8, high: u32, low: u32) -> u256 {
+    let fields = (low as u64) | (((high & 0xffffff) as u64) << 32)
         | (((tag | (step << 5)) as u64) << 56)
     (swap_bytes(fields) as u256) << 192
 }
 
 /// Keccak-256 has a 136-byte rate and adds a padding block at the boundary.
-pub(ingot) const fn permutations(_ bytes: usize) -> usize { bytes / 136 + 1 }
+pub(ingot) const fn permutations(bytes: usize) -> usize { bytes / 136 + 1 }

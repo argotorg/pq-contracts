@@ -134,7 +134,7 @@ fn verify_zeroed_top_last_sibling() -> (Bytes, Bytes, Bytes, bool) {
 
 pub const SPHINCS_V1_CASES: usize = 27
 
-pub fn sphincs_v1_case(_ index: usize) -> (Bytes, Bytes, Bytes, bool) {
+pub fn sphincs_v1_case(index: usize) -> (Bytes, Bytes, Bytes, bool) {
     match index {
         0 => known_answer(),
         1 => verify_long_signature(),

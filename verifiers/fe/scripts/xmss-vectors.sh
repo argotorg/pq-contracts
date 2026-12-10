@@ -29,7 +29,7 @@ NF == 4 { names[++count] = $1; vector("reject_" $1, $2, $3, $4); next }
 END {
     if (count != 11) exit 1
     printf "pub const XMSS_REJECT_COUNT: usize = %s\n\n", count
-    print "pub fn xmss_reject(_ index: usize) -> (Bytes, Bytes, Bytes) {"
+    print "pub fn xmss_reject(index: usize) -> (Bytes, Bytes, Bytes) {"
     print "    match index {"
     for (i = 1; i <= count; i++) printf "        %s => reject_%s(),\n", i - 1, names[i]
     print "        _ => core::panic(),"

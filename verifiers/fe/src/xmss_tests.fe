@@ -3,15 +3,21 @@ use ingot::xmss_vectors::{XMSS_REJECT_COUNT, xmss_known_answer, xmss_reject}
 
 #[test]
 fn xmss_matches_all_known_answers() {
-    let (key, message, signature) = xmss_known_answer()
-    core::assert(verify(key.span(), message.span(), signature.span()))
+    let (key_bytes, message_bytes, sig_bytes) = xmss_known_answer()
+    let public_key = key_bytes.span()
+    let message = message_bytes.span()
+    let signature = sig_bytes.span()
+    core::assert(verify(public_key, message, signature))
 
     for index in 0..XMSS_REJECT_COUNT {
-        let (key, message, signature) = xmss_reject(index)
-        core::assert(!verify(key.span(), message.span(), signature.span()))
+        let (key_bytes, message_bytes, sig_bytes) = xmss_reject(index)
+        let public_key = key_bytes.span()
+        let message = message_bytes.span()
+        let signature = sig_bytes.span()
+        core::assert(!verify(public_key, message, signature))
     }
 
-    core::assert(!verify(key.span().head(key.len() - 1), message.span(), signature.span()))
-    core::assert(!verify(key.span(), message.span().head(message.len() - 1), signature.span()))
-    core::assert(!verify(key.span(), message.span(), signature.span().head(signature.len() - 1)))
+    core::assert(!verify(public_key: public_key.head(public_key.len() - 1), message, signature))
+    core::assert(!verify(public_key, message: message.head(message.len() - 1), signature))
+    core::assert(!verify(public_key, message, signature: signature.head(signature.len() - 1)))
 }

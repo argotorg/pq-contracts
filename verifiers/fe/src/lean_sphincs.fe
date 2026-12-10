@@ -24,32 +24,32 @@ const FORS_TREE: u32 = 3
 const FORS_ROOTS: u32 = 4
 const WOTS_ENC: u32 = 7
 
-const fn byte_count(_ bits: usize) -> usize { (bits + 7) / 8 }
-const fn max(_ a: usize, _ b: usize) -> usize { if a > b { a } else { b } }
+const fn byte_count(bits: usize) -> usize { (bits + 7) / 8 }
+const fn max(a: usize, b: usize) -> usize { if a > b { a } else { b } }
 
 /// Compile-time relation checking every parameter constraint for leanSPHINCS.
 /// Enforced by `where` on `verify_with` so invalid parameter sets do not compile.
 pub(ingot) const fn valid_sphincs(
-    _ n: usize,
-    _ message_len: usize,
-    _ address_len: usize,
-    _ fors_trees: usize,
-    _ fors_height: usize,
-    _ layer_heights: [usize; 3],
-    _ digest_bytes: usize,
-    _ digest_calls: usize,
-    _ sig_len: usize,
-    _ expected_sig_len: usize,
-    _ calls: usize,
-    _ expected_calls: usize,
-    _ perms: usize,
-    _ expected_perms: usize,
+    digest_len: usize,
+    message_len: usize,
+    address_len: usize,
+    fors_trees: usize,
+    fors_height: usize,
+    layer_heights: [usize; 3],
+    digest_bytes: usize,
+    digest_calls: usize,
+    signature_len: usize,
+    expected_signature_len: usize,
+    calls: usize,
+    expected_calls: usize,
+    permutations: usize,
+    expected_permutations: usize,
 ) -> bool {
     let h = layer_heights[0] + layer_heights[1] + layer_heights[2]
-    let fors_bytes = byte_count(fors_trees * fors_height)
-    let tree_bytes = byte_count(h - layer_heights[0])
-    let leaf_bytes = byte_count(layer_heights[0])
-    n > 0 && n <= 32
+    let fors_bytes = byte_count(bits: fors_trees * fors_height)
+    let tree_bytes = byte_count(bits: h - layer_heights[0])
+    let leaf_bytes = byte_count(bits: layer_heights[0])
+    digest_len > 0 && digest_len <= 32
         && address_len > 0 && address_len <= 32
         && message_len > 0
         && h <= 64
@@ -61,9 +61,9 @@ pub(ingot) const fn valid_sphincs(
         && tree_bytes <= 8 && leaf_bytes <= 4
         && digest_bytes == fors_bytes + tree_bytes + leaf_bytes
         && digest_bytes <= 32 * digest_calls && digest_calls <= 2
-        && sig_len == expected_sig_len
+        && signature_len == expected_signature_len
         && calls == expected_calls
-        && perms == expected_perms
+        && permutations == expected_permutations
 }
 
 pub(ingot) trait SphincsParams {
@@ -83,9 +83,9 @@ pub(ingot) trait SphincsParams {
     const HEIGHT: usize = Self::LAYER_HEIGHTS[0] + Self::LAYER_HEIGHTS[1] + Self::LAYER_HEIGHTS[2]
     const BOTTOM_HEIGHT: usize = Self::LAYER_HEIGHTS[0]
     const TREE_BITS: usize = Self::HEIGHT - Self::BOTTOM_HEIGHT
-    const FORS_DIGEST_BYTES: usize = byte_count(Self::FORS_TREES * Self::FORS_HEIGHT)
-    const TREE_BYTES: usize = byte_count(Self::TREE_BITS)
-    const LEAF_BYTES: usize = byte_count(Self::BOTTOM_HEIGHT)
+    const FORS_DIGEST_BYTES: usize = byte_count(bits: Self::FORS_TREES * Self::FORS_HEIGHT)
+    const TREE_BYTES: usize = byte_count(bits: Self::TREE_BITS)
+    const LEAF_BYTES: usize = byte_count(bits: Self::BOTTOM_HEIGHT)
     const DIGEST_BYTES: usize = Self::FORS_DIGEST_BYTES + Self::TREE_BYTES + Self::LEAF_BYTES
     const DIGEST_CALLS: usize = (Self::DIGEST_BYTES + 31) / 32
     const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
@@ -103,8 +103,11 @@ pub(ingot) trait SphincsParams {
     const ENCODING_INPUT: usize = Self::ONE_NODE_INPUT + Self::COUNTER_LEN
     const WOTS_PK_INPUT: usize = Self::PREFIX + Self::Wots::CHAINS * Self::Wots::N
     const FORS_ROOTS_INPUT: usize = Self::PREFIX + Self::FORS_TREES * Self::Wots::N
-    const WORK_CAPACITY: usize = max(Self::H_MSG_INPUT_LEN, max(Self::TWO_NODE_INPUT, Self::ENCODING_INPUT))
-    const COMPRESSION_CAPACITY: usize = max(Self::WOTS_PK_INPUT, Self::FORS_ROOTS_INPUT)
+    const WORK_CAPACITY: usize = max(
+        a: Self::H_MSG_INPUT_LEN,
+        b: max(a: Self::TWO_NODE_INPUT, b: Self::ENCODING_INPUT),
+    )
+    const COMPRESSION_CAPACITY: usize = max(a: Self::WOTS_PK_INPUT, b: Self::FORS_ROOTS_INPUT)
 
     // Both FIPS 205 ADRS (32 B) and compressed ADRSc (22 B) place word2 and
     // word3 as the final two big-endian 32-bit words of the address.
@@ -113,20 +116,26 @@ pub(ingot) trait SphincsParams {
 
     const VERIFY_CALLS: usize = Self::DIGEST_CALLS + Self::FORS_TREES * (1 + Self::FORS_HEIGHT) + 1
         + Self::LAYERS * (2 + Self::Wots::CHAIN_STEPS) + Self::HEIGHT
-    const VERIFY_PERMUTATIONS: usize = Self::DIGEST_CALLS * permutations(Self::H_MSG_INPUT_LEN)
-        + Self::FORS_TREES * (permutations(Self::ONE_NODE_INPUT) + Self::FORS_HEIGHT * permutations(Self::TWO_NODE_INPUT))
-        + permutations(Self::FORS_ROOTS_INPUT)
-        + Self::LAYERS * (permutations(Self::ENCODING_INPUT) + Self::Wots::CHAIN_STEPS * permutations(Self::ONE_NODE_INPUT)
-            + permutations(Self::WOTS_PK_INPUT))
-        + Self::HEIGHT * permutations(Self::TWO_NODE_INPUT)
+    const VERIFY_PERMUTATIONS: usize = Self::DIGEST_CALLS * permutations(bytes: Self::H_MSG_INPUT_LEN)
+        + Self::FORS_TREES * (
+            permutations(bytes: Self::ONE_NODE_INPUT)
+                + Self::FORS_HEIGHT * permutations(bytes: Self::TWO_NODE_INPUT)
+        )
+        + permutations(bytes: Self::FORS_ROOTS_INPUT)
+        + Self::LAYERS * (
+            permutations(bytes: Self::ENCODING_INPUT)
+                + Self::Wots::CHAIN_STEPS * permutations(bytes: Self::ONE_NODE_INPUT)
+                + permutations(bytes: Self::WOTS_PK_INPUT)
+        )
+        + Self::HEIGHT * permutations(bytes: Self::TWO_NODE_INPUT)
 
     /// Left-align the constant prefix `(layer, tree, tag, keypair)` of the
     /// scheme's address, with `word2` and `word3` left zero.
-    fn address_base(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32) -> u256
+    fn address_base(layer: u32, tree: u64, tag: u32, keypair: u32) -> u256
 
     /// Full left-aligned address word with `word2` and `word3` filled in.
     #[inline(always)]
-    fn address(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32, _ word2: u32, _ word3: u32) -> u256 {
+    fn address(layer: u32, tree: u64, tag: u32, keypair: u32, word2: u32, word3: u32) -> u256 {
         Self::address_base(layer, tree, tag, keypair)
             | ((word2 as u256) << Self::WORD2_SHIFT)
             | ((word3 as u256) << Self::WORD3_SHIFT)
@@ -135,10 +144,10 @@ pub(ingot) trait SphincsParams {
     /// Compute the message digest blocks in wire order, zero-filling the
     /// second block when `DIGEST_CALLS == 1`.
     fn hash_msg<M: ByteSlice>(
-        _ randomizer: Digest<Self::Wots::N>,
-        _ seed: Digest<Self::Wots::N>,
-        _ root: Digest<Self::Wots::N>,
-        _ message: M,
+        randomizer: Digest<Self::Wots::N>,
+        seed: Digest<Self::Wots::N>,
+        root: Digest<Self::Wots::N>,
+        message: M,
     ) -> (u256, u256)
         uses (work: mut WorkBuf)
 }
@@ -156,18 +165,18 @@ impl<S: SphincsParams> ChainStep<S::Wots::N> for Domain<S> {
     #[inline(always)]
     fn step_hash(
         self,
-        _ chain: usize,
-        _ from: usize,
-        _ value: Digest<S::Wots::N>,
+        chain: usize,
+        from: usize,
+        value: Digest<S::Wots::N>,
     ) -> Digest<S::Wots::N>
         uses (work: mut WorkBuf)
     {
         let addr = self.base
             | ((chain as u256) << S::WORD2_SHIFT)
             | ((from as u256) << S::WORD3_SHIFT)
-        work.write_word(offset: S::Wots::N, addr)
-        work.write_word(offset: S::PREFIX, value.raw)
-        Digest<S::Wots::N>::from_raw(work.keccak(S::ONE_NODE_INPUT))
+        work.write_word(offset: S::Wots::N, value: addr)
+        work.write_word(offset: S::PREFIX, value: value.raw)
+        Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
     }
 }
 
@@ -176,26 +185,26 @@ impl<S: SphincsParams> NodeStep<S::Wots::N> for Domain<S> {
     #[inline(always)]
     fn node_hash(
         self,
-        _ height: usize,
-        _ index: u64,
-        _ left: Digest<S::Wots::N>,
-        _ right: Digest<S::Wots::N>,
+        height: usize,
+        index: u64,
+        left: Digest<S::Wots::N>,
+        right: Digest<S::Wots::N>,
     ) -> Digest<S::Wots::N>
         uses (work: mut WorkBuf)
     {
         let addr = self.base
             | ((height as u256) << S::WORD2_SHIFT)
             | ((index as u256) << S::WORD3_SHIFT)
-        work.write_word(offset: S::Wots::N, addr)
-        work.write_word(offset: S::PREFIX, left.raw)
-        work.write_word(offset: S::PREFIX + S::Wots::N, right.raw)
-        Digest<S::Wots::N>::from_raw(work.keccak(S::TWO_NODE_INPUT))
+        work.write_word(offset: S::Wots::N, value: addr)
+        work.write_word(offset: S::PREFIX, value: left.raw)
+        work.write_word(offset: S::PREFIX + S::Wots::N, value: right.raw)
+        Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::TWO_NODE_INPUT))
     }
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn low_mask(_ bits: usize) -> u64 {
+fn low_mask(bits: usize) -> u64 {
     let shift: u64 = (64 - bits).downcast_unchecked()
     !(0 as u64) >> shift
 }
@@ -203,7 +212,7 @@ fn low_mask(_ bits: usize) -> u64 {
 // Read an MSB-first field of 1..=64 bits from the two Keccak blocks.
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn digest_bits(_ digest: (u256, u256), _ offset: usize, _ width: usize) -> u64 {
+fn digest_bits(digest: (u256, u256), offset: usize, width: usize) -> u64 {
     let end = offset + width
     let value = if end <= 256 {
         digest.0 >> (256 - end) as u256
@@ -213,20 +222,23 @@ fn digest_bits(_ digest: (u256, u256), _ offset: usize, _ width: usize) -> u64 {
         (digest.0 << (end - 256) as u256) | (digest.1 >> (512 - end) as u256)
     }
     let low: u64 = value.downcast_truncate()
-    low & low_mask(width)
+    low & low_mask(bits: width)
 }
 
 #[arithmetic(unchecked)]
 fn recover_fors<S: SphincsParams, B: ByteSlice>(
-    _ tree: u64,
-    _ leaf: u32,
-    _ digest: (u256, u256),
-    _ signature: B,
+    tree: u64,
+    keypair: u32,
+    digest: (u256, u256),
+    signature: B,
 ) -> Digest<S::Wots::N>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    compression.write_word(offset: S::Wots::N, S::address_base(0, tree, FORS_ROOTS, leaf))
-    let fors_domain = Domain<S> { base: S::address_base(0, tree, FORS_TREE, leaf) }
+    compression.write_word(
+        offset: S::Wots::N,
+        value: S::address_base(layer: 0, tree, tag: FORS_ROOTS, keypair),
+    )
+    let domain = Domain<S> { base: S::address_base(layer: 0, tree, tag: FORS_TREE, keypair) }
 
     var fors_bits = digest.0
     let top_shift = (256 - S::FORS_HEIGHT) as u256
@@ -234,7 +246,7 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
     let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
 
     var opening: usize = 0
-    var sig_off: usize = S::Wots::N
+    var offset: usize = S::Wots::N
     var comp_off: usize = S::PREFIX
     while opening < S::FORS_TREES {
         let leaf_idx: u64 = if S::FORS_TREES * S::FORS_HEIGHT <= 256 {
@@ -242,38 +254,38 @@ fn recover_fors<S: SphincsParams, B: ByteSlice>(
             fors_bits <<= step_shift
             idx
         } else {
-            digest_bits(digest, opening * S::FORS_HEIGHT, S::FORS_HEIGHT)
+            digest_bits(digest, offset: opening * S::FORS_HEIGHT, width: S::FORS_HEIGHT)
         }
         let tree_number: u64 = opening.downcast_unchecked()
-        let index = (tree_number << height_shift) | leaf_idx
+        let leaf_index = (tree_number << height_shift) | leaf_idx
 
         // FORS leaf hash at height 0.
         work.write_word(
             offset: S::Wots::N,
-            fors_domain.base | ((index as u256) << S::WORD3_SHIFT),
+            value: domain.base | ((leaf_index as u256) << S::WORD3_SHIFT),
         )
-        work.write_word(offset: S::PREFIX, signature.read_word_prefix(sig_off, S::Wots::N))
-        let start = Digest<S::Wots::N>::from_raw(work.keccak(S::ONE_NODE_INPUT))
+        work.write_word(offset: S::PREFIX, value: signature.read_word_prefix(offset))
+        let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
 
         let root = merkle_fold<S::Wots::N, Domain<S>, B>(
-            fors_domain,
-            start,
-            index,
-            S::FORS_HEIGHT,
+            domain,
+            leaf,
+            leaf_index,
+            height: S::FORS_HEIGHT,
             signature,
-            sig_off + S::Wots::N,
+            path_offset: offset + S::Wots::N,
         )
-        compression.write_word(offset: comp_off, root.raw)
-        sig_off += S::FORS_OPENING_LEN
+        compression.write_word(offset: comp_off, value: root.raw)
+        offset += S::FORS_OPENING_LEN
         comp_off += S::Wots::N
         opening += 1
     }
-    Digest<S::Wots::N>::from_raw(compression.keccak(S::FORS_ROOTS_INPUT))
+    Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn layer_height<S: SphincsParams>(_ layer: usize) -> usize {
+fn layer_height<S: SphincsParams>(layer: usize) -> usize {
     if layer == 0 {
         S::LAYER_HEIGHTS[0]
     } else if layer == 1 {
@@ -285,25 +297,25 @@ fn layer_height<S: SphincsParams>(_ layer: usize) -> usize {
 
 #[arithmetic(unchecked)]
 pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteSlice>(
-    _ public_key: K,
-    _ message: M,
-    _ signature: B,
+    public_key: K,
+    message: M,
+    signature: B,
 ) -> bool
     where valid_sphincs(
-        S::Wots::N,
-        S::MESSAGE_LEN,
-        S::ADDRESS_LEN,
-        S::FORS_TREES,
-        S::FORS_HEIGHT,
-        S::LAYER_HEIGHTS,
-        S::DIGEST_BYTES,
-        S::DIGEST_CALLS,
-        S::SIGNATURE_LEN,
-        S::EXPECTED_SIGNATURE_LEN,
-        S::VERIFY_CALLS,
-        S::EXPECTED_CALLS,
-        S::VERIFY_PERMUTATIONS,
-        S::EXPECTED_PERMUTATIONS,
+        digest_len: S::Wots::N,
+        message_len: S::MESSAGE_LEN,
+        address_len: S::ADDRESS_LEN,
+        fors_trees: S::FORS_TREES,
+        fors_height: S::FORS_HEIGHT,
+        layer_heights: S::LAYER_HEIGHTS,
+        digest_bytes: S::DIGEST_BYTES,
+        digest_calls: S::DIGEST_CALLS,
+        signature_len: S::SIGNATURE_LEN,
+        expected_signature_len: S::EXPECTED_SIGNATURE_LEN,
+        calls: S::VERIFY_CALLS,
+        expected_calls: S::EXPECTED_CALLS,
+        permutations: S::VERIFY_PERMUTATIONS,
+        expected_permutations: S::EXPECTED_PERMUTATIONS,
     )
 {
     if public_key.len() != S::PUBLIC_KEY_LEN
@@ -313,9 +325,9 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
         return false
     }
 
-    let seed = read_slice_digest<S::Wots::N, K>(public_key, 0)
-    let root = read_slice_digest<S::Wots::N, K>(public_key, S::Wots::N)
-    let randomizer = read_slice_digest<S::Wots::N, B>(signature, 0)
+    let seed = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: 0)
+    let root = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: S::Wots::N)
+    let randomizer = read_slice_digest<S::Wots::N, B>(bytes: signature, offset: 0)
 
     var work = Scratch<S::WORK_CAPACITY>::new()
     var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
@@ -325,87 +337,99 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, B: ByteS
     }
 
     // After H_msg finishes, stage `seed` once at offset 0 of both buffers.
-    work.write_digest(offset: 0, seed)
-    compression.write_digest(offset: 0, seed)
+    work.write_digest(offset: 0, value: seed)
+    compression.write_digest(offset: 0, value: seed)
 
-    let tree = digest_bits(digest, 8 * S::FORS_DIGEST_BYTES, 8 * S::TREE_BYTES) & low_mask(S::TREE_BITS)
-    let leaf = digest_bits(digest, 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES), 8 * S::LEAF_BYTES)
-        & low_mask(S::BOTTOM_HEIGHT)
+    let tree = digest_bits(digest, offset: 8 * S::FORS_DIGEST_BYTES, width: 8 * S::TREE_BYTES)
+        & low_mask(bits: S::TREE_BITS)
+    let leaf = digest_bits(
+        digest,
+        offset: 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES),
+        width: 8 * S::LEAF_BYTES,
+    ) & low_mask(bits: S::BOTTOM_HEIGHT)
     let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
     var index = (tree << bottom_height) | leaf
 
+    let keypair: u32 = leaf.downcast_unchecked()
     var current = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        recover_fors<S, B>(tree, leaf.downcast_unchecked(), digest, signature)
+        recover_fors<S, B>(tree, keypair, digest, signature)
     }
 
     var offset = S::LAYERS_OFFSET
-    var layer: usize = 0
-    while layer < S::LAYERS {
-        let height = layer_height<S>(layer)
-        let leaf_idx = index & low_mask(height)
+    var layer_idx: usize = 0
+    while layer_idx < S::LAYERS {
+        let height = layer_height<S>(layer: layer_idx)
+        let leaf_index = index & low_mask(bits: height)
         let shift: u64 = height.downcast_unchecked()
         index >>= shift
-        let layer_u32: u32 = layer.downcast_unchecked()
-        let keypair: u32 = leaf_idx.downcast_unchecked()
+        let tree = index
+        let layer: u32 = layer_idx.downcast_unchecked()
+        let keypair: u32 = leaf_index.downcast_unchecked()
 
         // WOTS+C encoding digest: Th(P, adrs(l, tree, WOTS_ENC, kp, 0, 0), current || counter).
-        work.write_word(offset: S::Wots::N, S::address_base(layer_u32, index, WOTS_ENC, keypair))
-        work.write_digest(offset: S::PREFIX, current)
-        work.write_word(offset: S::ONE_NODE_INPUT, signature.read_word_prefix(offset, S::COUNTER_LEN))
-        let encoding = work.digest<S::Wots::N>(S::ENCODING_INPUT)
+        work.write_word(
+            offset: S::Wots::N,
+            value: S::address_base(layer, tree, tag: WOTS_ENC, keypair),
+        )
+        work.write_digest(offset: S::PREFIX, value: current)
+        work.write_word(offset: S::ONE_NODE_INPUT, value: signature.read_word_prefix(offset))
+        let digest = work.digest<S::Wots::N>(len: S::ENCODING_INPUT)
 
         // Stage WOTS_PK address in compression and recover WOTS+C public key.
-        compression.write_word(offset: S::Wots::N, S::address_base(layer_u32, index, WOTS_PK, keypair))
-        let ots_domain = Domain<S> { base: S::address_base(layer_u32, index, WOTS_HASH, keypair) }
+        compression.write_word(
+            offset: S::Wots::N,
+            value: S::address_base(layer, tree, tag: WOTS_PK, keypair),
+        )
+        let domain = Domain<S> { base: S::address_base(layer, tree, tag: WOTS_HASH, keypair) }
         let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
             wots_complete<S::Wots, Domain<S>, B>(
-                encoding,
+                digest,
                 signature,
-                offset + S::COUNTER_LEN,
-                ots_domain,
-                S::PREFIX,
+                chains_offset: offset + S::COUNTER_LEN,
+                domain,
+                compression_offset: S::PREFIX,
             )
         }
-        let Option::Some(node) = leaf_opt else { return false }
+        let Option::Some(leaf) = leaf_opt else { return false }
 
         offset += S::WOTS_LEN
-        let tree_domain = Domain<S> { base: S::address_base(layer_u32, index, TREE, 0) }
+        let domain = Domain<S> { base: S::address_base(layer, tree, tag: TREE, keypair: 0) }
         current = with (WorkBuf = mut work) {
             merkle_fold<S::Wots::N, Domain<S>, B>(
-                tree_domain,
-                node,
-                leaf_idx,
+                domain,
+                leaf,
+                leaf_index,
                 height,
                 signature,
-                offset,
+                path_offset: offset,
             )
         }
         offset += height * S::Wots::N
-        layer += 1
+        layer_idx += 1
     }
     current == root
 }
 
 pub(ingot) fn verify<S: SphincsParams>(
-    _ public_key: MemSpan,
-    _ message: MemSpan,
-    _ signature: MemSpan,
+    public_key: MemSpan,
+    message: MemSpan,
+    signature: MemSpan,
 ) -> bool
     where valid_sphincs(
-        S::Wots::N,
-        S::MESSAGE_LEN,
-        S::ADDRESS_LEN,
-        S::FORS_TREES,
-        S::FORS_HEIGHT,
-        S::LAYER_HEIGHTS,
-        S::DIGEST_BYTES,
-        S::DIGEST_CALLS,
-        S::SIGNATURE_LEN,
-        S::EXPECTED_SIGNATURE_LEN,
-        S::VERIFY_CALLS,
-        S::EXPECTED_CALLS,
-        S::VERIFY_PERMUTATIONS,
-        S::EXPECTED_PERMUTATIONS,
+        digest_len: S::Wots::N,
+        message_len: S::MESSAGE_LEN,
+        address_len: S::ADDRESS_LEN,
+        fors_trees: S::FORS_TREES,
+        fors_height: S::FORS_HEIGHT,
+        layer_heights: S::LAYER_HEIGHTS,
+        digest_bytes: S::DIGEST_BYTES,
+        digest_calls: S::DIGEST_CALLS,
+        signature_len: S::SIGNATURE_LEN,
+        expected_signature_len: S::EXPECTED_SIGNATURE_LEN,
+        calls: S::VERIFY_CALLS,
+        expected_calls: S::EXPECTED_CALLS,
+        permutations: S::VERIFY_PERMUTATIONS,
+        expected_permutations: S::EXPECTED_PERMUTATIONS,
     )
 {
     verify_with<S, MemSpan, MemSpan, MemSpan>(public_key, message, signature)

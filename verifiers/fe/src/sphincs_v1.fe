@@ -25,7 +25,7 @@ impl SphincsParams for Parameters {
     const EXPECTED_PERMUTATIONS: usize = 515
 
     #[inline(always)]
-    fn address_base(_ layer: u32, _ tree: u64, _ tag: u32, _ keypair: u32) -> u256 {
+    fn address_base(layer: u32, tree: u64, tag: u32, keypair: u32) -> u256 {
         ((layer as u256) << 224)
             | ((tree as u256) << 128)
             | ((tag as u256) << 96)
@@ -34,21 +34,21 @@ impl SphincsParams for Parameters {
 
     #[inline(always)]
     fn hash_msg<M: ByteSlice>(
-        _ randomizer: Digest<16>,
-        _ seed: Digest<16>,
-        _ root: Digest<16>,
-        _ message: M,
+        randomizer: Digest<16>,
+        seed: Digest<16>,
+        root: Digest<16>,
+        message: M,
     ) -> (u256, u256)
         uses (work: mut WorkBuf)
     {
-        work.write_word(offset: 0, randomizer.raw)
-        work.write_word(offset: 16, seed.raw)
-        work.write_word(offset: 32, root.raw)
-        work.write_word(offset: 48, message.read_word_prefix(0, 32))
-        work.write_word(offset: 80, 0)
-        let first = work.keccak(Self::H_MSG_INPUT_LEN)
-        work.write_word(offset: 80, 1 << 224)
-        (first, work.keccak(Self::H_MSG_INPUT_LEN))
+        work.write_word(offset: 0, value: randomizer.raw)
+        work.write_word(offset: 16, value: seed.raw)
+        work.write_word(offset: 32, value: root.raw)
+        work.write_word(offset: 48, value: message.read_word_prefix(offset: 0))
+        work.write_word(offset: 80, value: 0)
+        let first = work.keccak(len: Self::H_MSG_INPUT_LEN)
+        work.write_word(offset: 80, value: 1 << 224)
+        (first, work.keccak(len: Self::H_MSG_INPUT_LEN))
     }
 }
 
@@ -57,13 +57,13 @@ pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
 pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteSlice>(
-    _ public_key: K,
-    _ message: M,
-    _ signature: S,
+    public_key: K,
+    message: M,
+    signature: S,
 ) -> bool {
     lean_sphincs::verify_with<Parameters, K, M, S>(public_key, message, signature)
 }
 
-pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {
+pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
