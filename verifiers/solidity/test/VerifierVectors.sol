@@ -108,6 +108,14 @@ abstract contract VerifierVectors {
         field[offset] ^= change;
     }
 
+    function flipAllBits(address target, Vector memory item, bytes memory field, string memory label) internal view {
+        for (uint256 i; i < field.length; ++i) {
+            for (uint256 bit; bit < 8; ++bit) {
+                rejectFlip(target, item, field, i, bit, label);
+            }
+        }
+    }
+
     function badLengths(address target, Vector memory item, bool longSignature) internal view virtual {
         expect(
             target, Vector(resize(item.key, item.key.length - 1), item.message, item.signature, false), "short key", 0
@@ -160,6 +168,39 @@ abstract contract XmssVectors is VerifierVectors {
 
     function testXmssGas() public {
         measure(deployXmss(), vector(fixtureFunctions("xmss"), 0, true), "leanXMSS gas");
+    }
+}
+
+abstract contract Xmss144Vectors is VerifierVectors {
+    function deployXmss144() internal virtual returns (address);
+
+    function testXmss144KnownAnswers() public {
+        address target = deployXmss144();
+        string[] memory fixtures = fixtureFunctions("xmss_144");
+        require(fixtures.length == 25, "unexpected XMSS 144-bit fixture count");
+        require(replay(target, fixtures, 23, false) == 6, "wrong acceptance count");
+        badLengths(target, vector(fixtures, 0, false), true);
+    }
+
+    function testXmss144Mutations() public {
+        address target = deployXmss144();
+        Vector memory item = vector(fixtureFunctions("xmss_144"), 0, false);
+        item.accepted = false;
+        flipAllBits(target, item, item.key, "xmss144 key");
+        flipAllBits(target, item, item.message, "xmss144 message");
+        for (uint256 i; i < 4; ++i) {
+            for (uint256 bit; bit < 8; ++bit) {
+                rejectFlip(target, item, item.signature, i, bit, "xmss144 leaf index");
+            }
+        }
+        for (uint256 i; i < item.signature.length; ++i) {
+            rejectFlip(target, item, item.signature, i, i % 8, "xmss144 signature");
+        }
+        badLengths(target, item, true);
+    }
+
+    function testXmss144Gas() public {
+        measure(deployXmss144(), vector(fixtureFunctions("xmss_144"), 0, false), "leanXMSS 144-bit gas");
     }
 }
 
@@ -255,14 +296,6 @@ abstract contract SphincsV2Vectors is VerifierVectors {
         }
         require(offset == item.signature.length, "wrong v2 mutation coverage");
         badLengths(target, item, true);
-    }
-
-    function flipAllBits(address target, Vector memory item, bytes memory field, string memory label) private view {
-        for (uint256 i; i < field.length; ++i) {
-            for (uint256 bit; bit < 8; ++bit) {
-                rejectFlip(target, item, field, i, bit, label);
-            }
-        }
     }
 
     function testSphincsV2LeanMutations() public {

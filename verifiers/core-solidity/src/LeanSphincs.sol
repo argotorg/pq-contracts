@@ -68,9 +68,14 @@ impl TweakHash<Eip8141> {
         return PublicKey(mload(keyPtr), mload(keyPtr + 16));
     }
 
-    function hashDirectMessage(p: Proxy<Eip8141>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
-    returns (word)
-    {
+    function hashDirectMessage(
+        p: Proxy<Eip8141>,
+        shortBuf: word,
+        leafLeTop: word,
+        key: PublicKey,
+        message: word,
+        randomizer: word
+    ) returns (word) {
         return 0;
     }
 
@@ -213,9 +218,14 @@ impl TweakHash<NewDesign> {
         return PublicKey(mload(keyPtr), mload(keyPtr + 18));
     }
 
-    function hashDirectMessage(p: Proxy<NewDesign>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
-    returns (word)
-    {
+    function hashDirectMessage(
+        p: Proxy<NewDesign>,
+        shortBuf: word,
+        leafLeTop: word,
+        key: PublicKey,
+        message: word,
+        randomizer: word
+    ) returns (word) {
         return 0;
     }
 

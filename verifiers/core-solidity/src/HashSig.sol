@@ -131,8 +131,14 @@ trait SchemeParams<s> {
 
 trait TweakHash<s> where s: SchemeParams {
     function parsePublicKey(p: Proxy<s>, keyPtr: word) returns (PublicKey);
-    function hashDirectMessage(p: Proxy<s>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
-    returns (word);
+    function hashDirectMessage(
+        p: Proxy<s>,
+        shortBuf: word,
+        leafLeTop: word,
+        key: PublicKey,
+        message: word,
+        randomizer: word
+    ) returns (word);
     function hashHypertreeMessage(
         p: Proxy<s>,
         shortBuf: word,
@@ -251,7 +257,7 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
     if (width == 0 || width > 32 || addrLen == 0 || addrLen > 32) {
         panic(0x51);
     }
-    if (!((width == 16 && bits == 2) || (width == 18 && bits == 4))) {
+    if (!((width == 16 && bits == 2) || (width == 18 && (bits == 2 || bits == 4)))) {
         panic(0x52);
     }
     if (chains * bits != 8 * width) {
@@ -310,12 +316,20 @@ function digestsEqual<s>(p: Proxy<s>, a: word, b: word) returns (bool) where s: 
 // Byte and intra-byte digit order only permute summands, so the sum is order-invariant.
 function digitSum<s>(p: Proxy<s>, digest: word) returns (word) where s: SchemeParams {
     if (SchemeParams.digitBits(p) == 2) {
-        let d: word = shr(128, digest);
-        let m2: word = 0x33333333333333333333333333333333;
+        if (SchemeParams.digestWidth(p) == 16) {
+            let d: word = shr(128, digest);
+            let m2: word = 0x33333333333333333333333333333333;
+            let s: word = (d & m2) + (shr(2, d) & m2);
+            let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+            s = (s + shr(4, s)) & m4;
+            return evmByte(16, s * 0x01010101010101010101010101010101);
+        }
+        let d: word = shr(112, digest);
+        let m2: word = 0x333333333333333333333333333333333333;
         let s: word = (d & m2) + (shr(2, d) & m2);
-        let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+        let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
         s = (s + shr(4, s)) & m4;
-        return evmByte(16, s * 0x01010101010101010101010101010101);
+        return evmByte(14, s * 0x010101010101010101010101010101010101);
     }
     let d: word = shr(112, digest);
     let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
@@ -593,7 +607,7 @@ function verifySignature<s>(
                 case .SingleTree {
                     let sig: XmssSignature = parseXmssSignature(p, input.signature);
                     let digest: word = TweakHash.hashDirectMessage(
-                        p, scratch.shortBuf, sig.leafLeTop, input.message, sig.randomizer
+                        p, scratch.shortBuf, sig.leafLeTop, input.key, input.message, sig.randomizer
                     );
                     match (recoverWotsLeaf(p, scratch, sig.leafLeTop, digest, sig.layer.wots)) {
                         case .Nothing {
@@ -601,8 +615,11 @@ function verifySignature<s>(
                         }
                         case .Just(leaf) {
                             let leafIndex: word = reverse32(shr(224, mload(input.signature)));
+                            let treeState: word = TweakHash.prepareTree(
+                                p, scratch.shortBuf, TweakHash.addressBase(p, 0, 0, 0, 2)
+                            );
                             let computed: word = foldMerklePath(
-                                p, scratch.shortBuf, 0, sig.layer.path, leaf, leafIndex
+                                p, scratch.shortBuf, treeState, sig.layer.path, leaf, leafIndex
                             );
                             return digestsEqual(p, computed, input.key.root);
                         }

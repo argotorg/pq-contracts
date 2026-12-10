@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Solidity ABI entry points for the three raw-byte verifiers.
+//! Solidity ABI entry points for the four raw-byte verifiers.
 
 use core::Copy
 use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, Decode, Encode}
 use std::abi::{Bytes32, SolCompat}
 use std::evm::CallData
-use ingot::{lean_xmss, primitives::{ByteCursor, ByteSlice}, sphincs_v1, sphincs_v2}
+use ingot::{lean_xmss, primitives::{ByteCursor, ByteSlice}, sphincs_v1, sphincs_v2, xmss_144}
 
 /// Zero-copy Solidity ABI `bytes` view over EVM calldata.
 /// Validates ABI length and bounds during decoding without copying the payload
@@ -199,6 +199,29 @@ const NODE_LEN: usize = sphincs_v2::PUBLIC_KEY_LEN / 2
 const NODE_BITS: u256 = (NODE_LEN * 8) as u256
 const TAIL_BITS: u256 = ((sphincs_v2::MESSAGE_LEN - 32) * 8) as u256
 
+pub contract LeanXmss144Verifier {
+    recv Verify36 {
+        Verify { seed, root, message, tail, signature } -> bool {
+            // The fixed 36-byte ABI passes key[0..18] (root), key[18..36] (P),
+            // message[0..32], and message[32..36] in zero-padded 32-byte words.
+            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
+                return false
+            }
+            xmss_144::verify_slices(
+                public_key: SplitWords<NODE_LEN, { xmss_144::PUBLIC_KEY_LEN }> {
+                    first: seed.val,
+                    second: root.val,
+                },
+                message: SplitWords<32, { xmss_144::MESSAGE_LEN }> {
+                    first: message.val,
+                    second: tail.val,
+                },
+                signature,
+            )
+        }
+    }
+}
+
 pub contract LeanSphincsV2Verifier {
     recv Verify36 {
         Verify { seed, root, message, tail, signature } -> bool {
@@ -231,6 +254,14 @@ pub contract LeanXmssBytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
             lean_xmss::verify_slices(public_key: key, message, signature)
+        }
+    }
+}
+
+pub contract LeanXmss144BytesVerifier {
+    recv VerifyBytes {
+        Verify { key, message, signature } -> bool {
+            xmss_144::verify_slices(public_key: key, message, signature)
         }
     }
 }

@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {LeanXmss} from "../src/LeanXmss.sol";
+import {LeanXmss, LeanXmss144} from "../src/LeanXmss.sol";
 import {LeanSphincsV1, LeanSphincsV2} from "../src/LeanSphincs.sol";
 import {LeanSphincs as ReferenceLeanSphincs} from "../reference/LeanSphincs.sol";
-import {XmssVectors, SphincsV1Vectors, SphincsV2Vectors} from "./VerifierVectors.sol";
+import {XmssVectors, Xmss144Vectors, SphincsV1Vectors, SphincsV2Vectors} from "./VerifierVectors.sol";
 
 contract ClassicXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
         return address(new LeanXmss());
+    }
+}
+
+contract ClassicXmss144Test is Xmss144Vectors {
+    function deployXmss144() internal override returns (address) {
+        return address(new LeanXmss144());
     }
 }
 

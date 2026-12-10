@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! EIP-8483 144-bit single-tree leanXMSS verification (`n = 18`, `h = 32`, `w = 2`, `v = 72`, `T = 147`).
+
+use core::{Copy, MemSpan, Option}
+use core::num::swap_bytes
+use ingot::primitives::{
+    ByteCursor,
+    ByteSlice,
+    ChainStep,
+    Digest,
+    LeafBuf,
+    MemCursor,
+    NodeStep,
+    Scratch,
+    WorkBuf,
+    WotsParams,
+    WotsSpec,
+    merkle_fold,
+    permutations,
+    read_cursor_digest,
+    read_slice_digest,
+    wots_complete,
+    write_ordered_pair,
+}
+
+// FIPS 205 compressed address types at layer 0, tree 0.
+const ADRS_CHAIN: u32 = 0
+const ADRS_WOTS_PK: u32 = 1
+const ADRS_TREE: u32 = 2
+
+// Compile-time framed message prefix:
+// 0x00 || 0x1a || "leanXMSS:n18:h32:w4v72T147" (28 bytes, left-aligned in u256).
+const CONTEXT: String<26> = "leanXMSS:n18:h32:w4v72T147"
+const CONTEXT_LEN: usize = 26
+const FRAME_LEN: usize = 2 + CONTEXT_LEN
+pub(ingot) const FRAME_WORD: u256 = (((CONTEXT_LEN as u256) << 208) | (CONTEXT as u256)) << 32
+
+#[inline(always)]
+pub(ingot) fn adrs_base(typ: u32, keypair: u32) -> u256 {
+    ((typ as u256) << 176) | ((keypair as u256) << 144)
+}
+
+const fn valid_xmss_144(
+    digest_len: usize,
+    address_len: usize,
+    height: usize,
+    message_len: usize,
+    signature_len: usize,
+    expected_signature_len: usize,
+    permutations: usize,
+    expected_permutations: usize,
+) -> bool {
+    digest_len > 0 && digest_len <= 32
+        && address_len == 22
+        && height > 0 && height <= 32
+        && message_len == 36
+        && signature_len == expected_signature_len
+        && permutations == expected_permutations
+}
+
+pub(ingot) trait Xmss144Params {
+    type Wots: WotsParams
+    const ADDRESS_LEN: usize = 22
+    const HEIGHT: usize
+    const MESSAGE_LEN: usize
+    const EXPECTED_SIGNATURE_LEN: usize
+    const EXPECTED_PERMUTATIONS: usize
+
+    const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
+    const INDEX_LEN: usize = 4
+    const CHAINS_OFFSET: usize = Self::INDEX_LEN + Self::Wots::N
+    const PATH_OFFSET: usize = Self::CHAINS_OFFSET + Self::Wots::CHAINS * Self::Wots::N
+    const SIGNATURE_LEN: usize = Self::PATH_OFFSET + Self::HEIGHT * Self::Wots::N
+
+    const PREFIX_LEN: usize = Self::Wots::N + Self::ADDRESS_LEN
+    const MESSAGE_INPUT_LEN: usize = 3 * Self::Wots::N + FRAME_LEN + Self::MESSAGE_LEN + Self::INDEX_LEN
+    const LEAF_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::CHAINS * Self::Wots::N
+    const CHAIN_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::N
+    const NODE_INPUT_LEN: usize = Self::PREFIX_LEN + 2 * Self::Wots::N
+    const VERIFY_PERMUTATIONS: usize = permutations(bytes: Self::MESSAGE_INPUT_LEN)
+        + permutations(bytes: Self::LEAF_INPUT_LEN)
+        + Self::Wots::CHAIN_STEPS * permutations(bytes: Self::CHAIN_INPUT_LEN)
+        + Self::HEIGHT * permutations(bytes: Self::NODE_INPUT_LEN)
+}
+
+pub(ingot) struct Parameters {}
+
+impl Xmss144Params for Parameters {
+    type Wots = WotsSpec<18, 2, 147, false>
+    const HEIGHT: usize = 32
+    const MESSAGE_LEN: usize = 36
+    const EXPECTED_SIGNATURE_LEN: usize = 1894
+    const EXPECTED_PERMUTATIONS: usize = 112
+}
+
+pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
+pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
+pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
+
+struct Domain<X: Xmss144Params> {}
+
+impl<X: Xmss144Params> Copy for Domain<X> {}
+
+impl<X: Xmss144Params> ChainStep<X::Wots::N> for Domain<X> {
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+    {
+        // `chain < 72 < 256` sits in the low byte of word2 (`PREFIX_LEN - 5 = 35`).
+        work.write_byte(offset: X::PREFIX_LEN - 5, value: chain.downcast_truncate())
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn step_hash(
+        self,
+        chain: usize,
+        from: usize,
+        value: Digest<X::Wots::N>,
+    ) -> Digest<X::Wots::N>
+        uses (work: mut WorkBuf)
+    {
+        // `from < 3` sits in the low byte of word3 (`PREFIX_LEN - 1 = 39`).
+        work.write_byte(offset: X::PREFIX_LEN - 1, value: from.downcast_truncate())
+        work.write_word(offset: X::PREFIX_LEN, value: value.raw)
+        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::CHAIN_INPUT_LEN))
+    }
+}
+
+impl<X: Xmss144Params> NodeStep<X::Wots::N> for Domain<X> {
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn node_hash(
+        self,
+        height: usize,
+        index: u64,
+        node: Digest<X::Wots::N>,
+        sibling: Digest<X::Wots::N>,
+        right_child: bool,
+    ) -> Digest<X::Wots::N>
+        uses (work: mut WorkBuf)
+    {
+        // `height <= 32` sits in the low byte of word2 (`35`), and BE32(index) at word3 (`36..40`).
+        work.write_byte(offset: X::PREFIX_LEN - 5, value: height.downcast_truncate())
+        work.write_word(offset: X::PREFIX_LEN - 4, value: (index as u256) << 224)
+        write_ordered_pair<X::Wots::N>(offset: X::PREFIX_LEN, node, sibling, right_child)
+        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::NODE_INPUT_LEN))
+    }
+}
+
+#[arithmetic(unchecked)]
+pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: S,
+) -> bool
+    where valid_xmss_144(
+        digest_len: X::Wots::N,
+        address_len: X::ADDRESS_LEN,
+        height: X::HEIGHT,
+        message_len: X::MESSAGE_LEN,
+        signature_len: X::SIGNATURE_LEN,
+        expected_signature_len: X::EXPECTED_SIGNATURE_LEN,
+        permutations: X::VERIFY_PERMUTATIONS,
+        expected_permutations: X::EXPECTED_PERMUTATIONS,
+    )
+{
+    if public_key.len() != X::PUBLIC_KEY_LEN
+        || message.len() != X::MESSAGE_LEN
+        || signature.len() != X::SIGNATURE_LEN
+    {
+        return false
+    }
+
+    var cursor = signature
+    let root = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: 0)
+    let seed = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: X::Wots::N)
+    let raw_index: u32 = (cursor.read_word_prefix() >> 224).downcast_truncate()
+    cursor = cursor.advance(delta: X::INDEX_LEN)
+    let leaf_index: u32 = swap_bytes(raw_index)
+
+    // Keccak(R(18) || P(18) || root(18) || FRAME(28) || M(36) || BE_32(e))[0..18] (122 B).
+    var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
+    work.write_digest(offset: 0, value: read_cursor_digest<X::Wots::N, S>(cursor))
+    cursor = cursor.advance(delta: X::Wots::N)
+    work.write_digest(offset: X::Wots::N, value: seed)
+    work.write_digest(offset: 2 * X::Wots::N, value: root)
+    work.write_word(offset: 3 * X::Wots::N, value: FRAME_WORD)
+    work.write_word(offset: 3 * X::Wots::N + FRAME_LEN, value: message.read_word_prefix(offset: 0))
+    work.write_word(offset: 3 * X::Wots::N + FRAME_LEN + 32, value: message.read_word_prefix(offset: 32))
+    work.write_word(offset: 3 * X::Wots::N + FRAME_LEN + X::MESSAGE_LEN, value: (leaf_index as u256) << 224)
+    let digest = work.digest<X::Wots::N>(len: X::MESSAGE_INPUT_LEN)
+
+    var compression = Scratch<X::LEAF_INPUT_LEN>::new()
+    compression.write_digest(offset: 0, value: seed)
+    compression.write_word(offset: X::Wots::N, value: adrs_base(typ: ADRS_WOTS_PK, keypair: leaf_index))
+
+    // Restore P at offset 0 of work after H_msg and pre-seed the invariant WOTS chain prefix.
+    work.write_digest(offset: 0, value: seed)
+    work.write_word(offset: X::Wots::N, value: adrs_base(typ: ADRS_CHAIN, keypair: leaf_index))
+    let domain = Domain<X> {}
+    let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
+        wots_complete<X::Wots, Domain<X>, S>(
+            digest,
+            signature: mut cursor,
+            domain,
+            compression_offset: X::PREFIX_LEN,
+        )
+    }
+    let Option::Some(leaf) = leaf_opt else { return false }
+
+    // Pre-seed the Merkle node address template once (typ = 2, keypair = 0).
+    work.write_word(offset: X::Wots::N, value: adrs_base(typ: ADRS_TREE, keypair: 0))
+    with (WorkBuf = mut work) {
+        merkle_fold<X::Wots::N, Domain<X>, S>(
+            domain,
+            leaf,
+            leaf_index: leaf_index as u64,
+            height: X::HEIGHT,
+            signature: mut cursor,
+        )
+    } == root
+}
+
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: S,
+) -> bool {
+    verify_with<Parameters, K, M, S>(public_key, message, signature)
+}
+
+pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
+    verify_with<Parameters, MemSpan, MemSpan, MemCursor>(
+        public_key,
+        message,
+        signature: MemCursor::from_span(span: signature),
+    )
+}

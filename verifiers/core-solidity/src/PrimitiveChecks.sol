@@ -58,9 +58,14 @@ impl TweakHash<ToyXmss> {
     function parsePublicKey(p: Proxy<ToyXmss>, keyPtr: word) returns (PublicKey) {
         return PublicKey(mload(keyPtr + 16), mload(keyPtr));
     }
-    function hashDirectMessage(p: Proxy<ToyXmss>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
-    returns (word)
-    {
+    function hashDirectMessage(
+        p: Proxy<ToyXmss>,
+        shortBuf: word,
+        leafLeTop: word,
+        key: PublicKey,
+        message: word,
+        randomizer: word
+    ) returns (word) {
         return 0;
     }
     function hashHypertreeMessage(

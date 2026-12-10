@@ -89,6 +89,19 @@ library HashSig {
         }
     }
 
+    /// @notice Sum all 72 2-bit digits of the top 18 bytes of `digestWord` via SWAR.
+    function digitSum2_18(bytes32 digestWord) internal pure returns (uint256) {
+        // Bound: 4-bit sums <= 6, 8-bit byte sums <= 12, total <= 216 < 256.
+        // Bits 136..143 of the modulo-2^256 product hold the exact carry-free sum of all 18 bytes.
+        unchecked {
+            uint256 d = uint256(digestWord) >> 112;
+            uint256 s =
+                (d & 0x333333333333333333333333333333333333) + ((d >> 2) & 0x333333333333333333333333333333333333);
+            s = (s + (s >> 4)) & 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+            return ((s * 0x010101010101010101010101010101010101) >> 136) & 0xff;
+        }
+    }
+
     /// @notice Sum all 36 4-bit digits of the top 18 bytes of `digestWord` via SWAR.
     function digitSum4(bytes32 digestWord) internal pure returns (uint256) {
         // Bound: 8-bit sums <= 30, 16-bit lane sums <= 60, total across 9 lanes <= 540 < 65536.
@@ -149,10 +162,12 @@ abstract contract HashSigVerifier {
         uint256 sum;
         if (digitBits == 2 && chains == 64) {
             sum = HashSig.digitSum2(digestWord);
+        } else if (digitBits == 2 && chains == 72) {
+            sum = HashSig.digitSum2_18(digestWord);
         } else if (digitBits == 4 && chains == 36) {
             sum = HashSig.digitSum4(digestWord);
         } else {
-            // Bound: chains <= 64, digit < 16, so sum <= 960.
+            // Bound: chains <= 72, digit < 16, so sum <= 1080.
             unchecked {
                 for (uint256 i; i < chains; ++i) {
                     sum += HashSig.digit(digestWord, digitBits, leastFirst, i);

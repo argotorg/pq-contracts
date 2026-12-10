@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 import {CoreSolidity} from "./CoreSolidity.t.sol";
 import {Fixed32Verifier, Fixed36Verifier} from "./Fe.t.sol";
 import {Verifier, VerifierVectors} from "verifier-tests/VerifierVectors.sol";
-import {LeanXmss as ClassicLeanXmss} from "verifier-src/LeanXmss.sol";
+import {LeanXmss as ClassicLeanXmss, LeanXmss144 as ClassicLeanXmss144} from "verifier-src/LeanXmss.sol";
 import {
     LeanSphincsV1 as ClassicLeanSphincsV1,
     LeanSphincsV2 as ClassicLeanSphincsV2
@@ -24,10 +24,13 @@ contract DifferentialFuzzTest is VerifierVectors {
     }
 
     SchemeTargets private xmss;
+    SchemeTargets private xmss144;
     SchemeTargets private sphincsV1;
     SchemeTargets private sphincsV2;
 
     Vector[] private xmssAll;
+    Vector[] private xmss144Valid;
+    Vector[] private xmss144All;
     Vector[] private v1Valid;
     Vector[] private v1All;
     Vector[] private v2Valid;
@@ -40,6 +43,15 @@ contract DifferentialFuzzTest is VerifierVectors {
             coreSonatina: CoreSolidity.deploy(vm, "sonatina", "LeanXmss"),
             feBytes: CoreSolidity.deploy(vm, "fe", "LeanXmssBytesVerifier"),
             feFixed: CoreSolidity.deploy(vm, "fe", "LeanXmssVerifier"),
+            referenceImpl: address(0)
+        });
+
+        xmss144 = SchemeTargets({
+            classic: address(new ClassicLeanXmss144()),
+            coreYul: CoreSolidity.deploy(vm, "yul", "LeanXmss144"),
+            coreSonatina: CoreSolidity.deploy(vm, "sonatina", "LeanXmss144"),
+            feBytes: CoreSolidity.deploy(vm, "fe", "LeanXmss144BytesVerifier"),
+            feFixed: CoreSolidity.deploy(vm, "fe", "LeanXmss144Verifier"),
             referenceImpl: address(0)
         });
 
@@ -66,6 +78,13 @@ contract DifferentialFuzzTest is VerifierVectors {
             xmssAll.push(vector(xmssFixtures, i, true));
         }
 
+        string[] memory xmss144Fixtures = fixtureFunctions("xmss_144");
+        for (uint256 i; i < 23; ++i) {
+            Vector memory item = vector(xmss144Fixtures, i, false);
+            xmss144All.push(item);
+            if (item.accepted) xmss144Valid.push(item);
+        }
+
         string[] memory v1Fixtures = fixtureFunctions("sphincs_v1");
         for (uint256 i; i < 26; ++i) {
             Vector memory item = vector(v1Fixtures, i, false);
@@ -85,6 +104,10 @@ contract DifferentialFuzzTest is VerifierVectors {
 
     function testFuzzXmssRandom(bytes calldata key, bytes calldata message, bytes calldata signature) public view {
         checkAll(xmss, "leanXMSS", key, message, signature, 32, 32);
+    }
+
+    function testFuzzXmss144Random(bytes calldata key, bytes calldata message, bytes calldata signature) public view {
+        checkAll(xmss144, "leanXMSS-144", key, message, signature, 36, 36);
     }
 
     function testFuzzSphincsV1Random(bytes calldata key, bytes calldata message, bytes calldata signature) public view {
@@ -108,6 +131,13 @@ contract DifferentialFuzzTest is VerifierVectors {
         item.signature[5] = 0x58;
         item.signature[6] = 0x00;
         checkAll(xmss, "leanXMSS", item.key, item.message, item.signature, 32, 32);
+    }
+
+    // Exercise 144-bit leanXMSS at leaf_index = 0xffffffff (valid_leaf_max) so every implementation
+    // executes all 72 WOTS chains and all 32 Merkle levels at the maximum 32-bit leaf index.
+    function testXmss144MaxLeafIndexAgreement() public view {
+        Vector memory item = cloneVector(xmss144Valid[2]);
+        checkAll(xmss144, "leanXMSS-144", item.key, item.message, item.signature, 36, 36);
     }
 
     // --- Kind 2: Structured mutations of valid vectors ---
@@ -164,6 +194,106 @@ contract DifferentialFuzzTest is VerifierVectors {
             }
         }
         checkAll(xmss, "leanXMSS", item.key, item.message, item.signature, 32, 32);
+    }
+
+    function testFuzzXmss144Structured(uint8 vecIdx, uint8 op, uint16 pos1, uint16 pos2, uint8 param, bytes32 extra)
+        public
+        view
+    {
+        Vector memory item = cloneVector(xmss144Valid[uint256(vecIdx) % xmss144Valid.length]);
+        uint256 mode = op % 16;
+        if (mode == 0) {
+            flipBit(item.key, pos1, param);
+        } else if (mode == 1) {
+            flipBit(item.message, pos1, param);
+        } else if (mode == 2) {
+            flipBit(item.signature, pos1, param);
+        } else if (mode == 3) {
+            // Mutate WOTS chains (22..1318) or Merkle path (1318..1894), keeping digitSum == 147.
+            uint256 deepOffset = 22 + (uint256(pos1) % (item.signature.length - 22));
+            flipBitAt(item.signature, deepOffset, param);
+        } else if (mode == 4) {
+            corruptMultiBytes(item.signature, pos1, 2 + (param % 7), extra);
+        } else if (mode == 5) {
+            truncateOne(item, param, pos1);
+        } else if (mode == 6) {
+            extendOne(item, param, pos1, extra);
+        } else if (mode == 7) {
+            swapXmss144Fields(item, param, pos1, pos2);
+        } else if (mode == 8) {
+            mutateXmss144Boundary(item, param, pos1, extra);
+        } else if (mode == 9) {
+            replaceSliceRandom(item, param, pos1, extra);
+        } else if (mode == 10) {
+            Vector memory other = xmss144All[uint256(param) % xmss144All.length];
+            spliceXmss144(item, other, pos1);
+        } else if (mode == 11) {
+            fillBlock(item, param, pos1, (pos2 & 1) == 0 ? bytes1(0x00) : bytes1(0xff), 18);
+        } else if (mode == 12) {
+            flipBit(item.signature, pos1, param);
+            if ((pos2 & 1) == 0) {
+                truncateOne(item, uint8(pos2 >> 1), pos2);
+            } else {
+                extendOne(item, uint8(pos2 >> 1), pos2, extra);
+            }
+        } else if (mode == 13) {
+            item = xmss144All[uint256(param) % xmss144All.length];
+        } else if (mode == 14) {
+            item.key = pseudoRandomBytes(36, keccak256(abi.encode(extra, uint256(1))));
+            item.message = pseudoRandomBytes(36, keccak256(abi.encode(extra, uint256(2))));
+            item.signature = pseudoRandomBytes(1894, keccak256(abi.encode(extra, uint256(3))));
+        } else {
+            // Mutate only root (0..18) or deep Merkle path, preserving full chain + path execution.
+            if ((param & 1) == 0) {
+                flipBitAt(item.key, uint256(pos1) % 18, param >> 1);
+            } else {
+                flipBitAt(item.signature, 1318 + (uint256(pos1) % 576), param >> 1);
+            }
+        }
+        checkAll(xmss144, "leanXMSS-144", item.key, item.message, item.signature, 36, 36);
+    }
+
+    function testFuzzXmss144FixedDirtyPadding(
+        uint8 vecIdx,
+        uint8 mask,
+        bytes32 dirtyRoot,
+        bytes32 dirtyParam,
+        bytes32 dirtyTail,
+        uint16 sigPos,
+        uint8 sigBit
+    ) public view {
+        Vector memory item = cloneVector(xmss144Valid[uint256(vecIdx) % xmss144Valid.length]);
+        if ((mask & 8) != 0) {
+            flipBit(item.signature, sigPos, sigBit);
+        }
+        (bytes32 root, bytes32 param, bytes32 m0, bytes32 m1) = splitFixed36(item.key, item.message);
+        uint256 low14 = (uint256(1) << 112) - 1;
+        uint256 low28 = (uint256(1) << 224) - 1;
+        bool dirty;
+        if ((mask & 1) != 0) {
+            uint256 bits = uint256(dirtyRoot) & low14;
+            root |= bytes32(bits);
+            dirty = dirty || bits != 0;
+        }
+        if ((mask & 2) != 0) {
+            uint256 bits = uint256(dirtyParam) & low14;
+            param |= bytes32(bits);
+            dirty = dirty || bits != 0;
+        }
+        if ((mask & 4) != 0) {
+            uint256 bits = uint256(dirtyTail) & low28;
+            m1 |= bytes32(bits);
+            dirty = dirty || bits != 0;
+        }
+
+        bytes memory callData = abi.encodeCall(Fixed36Verifier.verify, (root, param, m0, m1, item.signature));
+        if (dirty) {
+            checkPair("leanXMSS-144-padding", "fe-fixed", true, abi.encode(false), xmss144.feFixed, callData);
+        } else {
+            bytes memory bytesCall = abi.encodeCall(Verifier.verify, (item.key, item.message, item.signature));
+            (bool baseOk, bytes memory baseRet) = xmss144.classic.staticcall(bytesCall);
+            checkPair("leanXMSS-144-padding", "fe-fixed", baseOk, baseRet, xmss144.feFixed, callData);
+        }
     }
 
     function testFuzzSphincsV1Structured(uint8 vecIdx, uint8 op, uint16 pos1, uint16 pos2, uint8 param, bytes32 extra)
@@ -527,6 +657,65 @@ contract DifferentialFuzzTest is VerifierVectors {
         else if (which == 1) item.message = other.message;
         else if (which == 2) copyRange(item.signature, other.signature, 0, 20);
         else copyRange(item.signature, other.signature, 20, 1536);
+    }
+
+    function swapXmss144Fields(Vector memory item, uint8 param, uint16 pos1, uint16 pos2) private pure {
+        uint256 kind = param % 5;
+        if (kind == 0) {
+            (item.key, item.message) = (item.message, item.key);
+        } else if (kind == 1) {
+            swapRanges(item.key, 0, 18, 18);
+        } else if (kind == 2) {
+            uint256 a = 22 + (uint256(pos1) % 72) * 18;
+            uint256 b = 22 + (uint256(pos2) % 72) * 18;
+            swapRanges(item.signature, a, b, 18);
+        } else if (kind == 3) {
+            uint256 a = 1318 + (uint256(pos1) % 32) * 18;
+            uint256 b = 1318 + (uint256(pos2) % 32) * 18;
+            swapRanges(item.signature, a, b, 18);
+        } else {
+            // Reverse the 4 leaf-index bytes (LE <-> BE).
+            bytes1 b0 = item.signature[0];
+            bytes1 b1 = item.signature[1];
+            item.signature[0] = item.signature[3];
+            item.signature[1] = item.signature[2];
+            item.signature[2] = b1;
+            item.signature[3] = b0;
+        }
+    }
+
+    function mutateXmss144Boundary(Vector memory item, uint8 param, uint16 pos1, bytes32 extra) private pure {
+        uint256 kind = param % 7;
+        uint32 leafVal;
+        if (kind == 0) leafVal = 0;
+        else if (kind == 1) leafVal = 1;
+        else if (kind == 2) leafVal = 0x7fffffff;
+        else if (kind == 3) leafVal = 0x80000000;
+        else if (kind == 4) leafVal = 0xfffffffe;
+        else if (kind == 5) leafVal = 0xffffffff;
+        else leafVal = uint32(uint256(extra));
+
+        if ((pos1 & 1) == 0) {
+            item.signature[0] = bytes1(uint8(leafVal));
+            item.signature[1] = bytes1(uint8(leafVal >> 8));
+            item.signature[2] = bytes1(uint8(leafVal >> 16));
+            item.signature[3] = bytes1(uint8(leafVal >> 24));
+        } else {
+            // Preserve valid leaf_index, set one chain or path node to all 0x00 or 0xff.
+            uint256 off = 22 + (uint256(pos1) % 104) * 18;
+            bytes1 fill = (kind & 1) == 0 ? bytes1(0x00) : bytes1(0xff);
+            for (uint256 i; i < 18; ++i) {
+                item.signature[off + i] = fill;
+            }
+        }
+    }
+
+    function spliceXmss144(Vector memory item, Vector memory other, uint16 pos) private pure {
+        uint256 which = pos % 4;
+        if (which == 0) item.key = other.key;
+        else if (which == 1) item.message = other.message;
+        else if (which == 2) copyRange(item.signature, other.signature, 0, 22);
+        else copyRange(item.signature, other.signature, 22, 1872);
     }
 
     function flipSphincsV1Deep(bytes memory sig, uint8 param, uint16 pos) private pure {

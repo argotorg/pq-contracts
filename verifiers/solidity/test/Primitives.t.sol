@@ -59,6 +59,7 @@ contract PrimitiveTest is LeanXmss {
         require(sampleSum(true, 0x0d) == 4 && sampleSum(true, 0xd0) == 0, "LSB-first WOTS digits");
         require(sampleSum(false, 0x0d) == 0, "MSB-first WOTS digits");
         require(HashSig.digitSum2(bytes32(type(uint256).max)) == 192, "SWAR 2-bit max sum");
+        require(HashSig.digitSum2_18(bytes32(type(uint256).max)) == 216, "SWAR 18-byte 2-bit max sum");
         require(HashSig.digitSum4(bytes32(type(uint256).max)) == 540, "SWAR 4-bit max sum");
 
         bytes32 root = this.samplePath(abi.encode(uint256(VALUE) >> 128));

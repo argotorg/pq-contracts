@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use core::{MemBuffer, MemSpan}
+use ingot::xmss_144::{FRAME_WORD, adrs_base, verify}
+use ingot::xmss_144_vectors::{XMSS_144_CASES, xmss_144_case}
+
+#[test]
+fn xmss_144_matches_all_known_answers() {
+    core::assert(FRAME_WORD == 0x001a6c65616e584d53533a6e31383a6833323a77347637325431343700000000)
+    core::assert(adrs_base(typ: 1, keypair: 0xa5c37e19) == 0x00000000000000000001a5c37e190000000000000000 << 80)
+
+    var accepted: usize = 0
+    var rejected: usize = 0
+    for index in 0..XMSS_144_CASES {
+        let (key_bytes, message_bytes, sig_bytes, expected) = xmss_144_case(index)
+        let public_key = key_bytes.span()
+        let message = message_bytes.span()
+        let signature = sig_bytes.span()
+        core::assert(verify(public_key, message, signature) == expected)
+        if expected { accepted += 1 } else { rejected += 1 }
+    }
+    core::assert(accepted == 6 && rejected == 17)
+
+    // Mutate every bit of key, message, and leaf index, plus one bit per signature byte,
+    // and check short/long input lengths on the primary known-answer vector.
+    let (key_bytes, message_bytes, sig_bytes, _) = xmss_144_case(index: 0)
+    check_mutations(
+        public_key: key_bytes.span(),
+        message: message_bytes.span(),
+        signature: sig_bytes.span(),
+    )
+}
+
+fn check_mutations(public_key: MemSpan, message: MemSpan, signature: MemSpan) {
+    var changed_key = MemBuffer::try_from_span(public_key).unwrap()
+    for index in 0..public_key.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_key[index] ^= mask
+            core::assert(!verify(public_key: changed_key.span(), message, signature))
+            changed_key[index] ^= mask
+        }
+    }
+
+    var changed_message = MemBuffer::try_from_span(message).unwrap()
+    for index in 0..message.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_message[index] ^= mask
+            core::assert(!verify(public_key, message: changed_message.span(), signature))
+            changed_message[index] ^= mask
+        }
+    }
+
+    var changed_sig = MemBuffer::try_from_span(signature).unwrap()
+    for index in 0..4 {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_sig[index] ^= mask
+            core::assert(!verify(public_key, message, signature: changed_sig.span()))
+            changed_sig[index] ^= mask
+        }
+    }
+    for index in 0..signature.len() {
+        let shift: u8 = (index % 8).downcast_unchecked()
+        let mask: u8 = 1 << shift
+        changed_sig[index] ^= mask
+        core::assert(!verify(public_key, message, signature: changed_sig.span()))
+        changed_sig[index] ^= mask
+    }
+
+    core::assert(!verify(public_key: public_key.head(public_key.len() - 1), message, signature))
+    core::assert(!verify(public_key, message: message.head(message.len() - 1), signature))
+    core::assert(!verify(public_key, message, signature: signature.head(signature.len() - 1)))
+
+    var long_key = MemBuffer::new(public_key.len() + 1)
+    long_key.copy_from(dest_offset: 0, public_key)
+    core::assert(!verify(public_key: long_key.span(), message, signature))
+
+    var long_msg = MemBuffer::new(message.len() + 1)
+    long_msg.copy_from(dest_offset: 0, message)
+    core::assert(!verify(public_key, message: long_msg.span(), signature))
+
+    var long_sig = MemBuffer::new(signature.len() + 1)
+    long_sig.copy_from(dest_offset: 0, signature)
+    core::assert(!verify(public_key, message, signature: long_sig.span()))
+}

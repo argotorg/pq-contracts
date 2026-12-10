@@ -2,7 +2,13 @@
 pragma solidity ^0.8.24;
 
 import {CoreSolidity} from "./CoreSolidity.t.sol";
-import {VerifierVectors, XmssVectors, SphincsV1Vectors, SphincsV2Vectors} from "verifier-tests/VerifierVectors.sol";
+import {
+    VerifierVectors,
+    XmssVectors,
+    Xmss144Vectors,
+    SphincsV1Vectors,
+    SphincsV2Vectors
+} from "verifier-tests/VerifierVectors.sol";
 
 interface Fixed32Verifier {
     function verify(bytes32 key, bytes32 message, bytes calldata signature) external view returns (bool);
@@ -18,6 +24,12 @@ interface Fixed36Verifier {
 contract FeXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanXmssBytesVerifier");
+    }
+}
+
+contract FeXmss144Test is Xmss144Vectors {
+    function deployXmss144() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss144BytesVerifier");
     }
 }
 
@@ -92,6 +104,58 @@ contract FeSphincsV1FixedTest is VerifierVectors {
         measure(
             deploySphincsV1(), vector(fixtureFunctions("sphincs_v1"), 0, false), "leanSPHINCS EIP-8141 fixed ABI gas"
         );
+    }
+}
+
+contract FeXmss144FixedTest is Xmss144Vectors {
+    function deployXmss144() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss144Verifier");
+    }
+
+    function verifyCall(Vector memory item) internal pure override returns (bytes memory) {
+        require(item.key.length == 36 && item.message.length == 36, "wrong fixed ABI input length");
+        bytes memory key = item.key;
+        bytes memory message = item.message;
+        bytes32 root;
+        bytes32 param;
+        bytes32 first;
+        bytes32 last;
+        assembly ("memory-safe") {
+            root := shl(112, shr(112, mload(add(key, 32))))
+            param := shl(112, shr(112, mload(add(key, 50))))
+            first := mload(add(message, 32))
+            last := shl(224, shr(224, mload(add(message, 64))))
+        }
+        return abi.encodeCall(Fixed36Verifier.verify, (root, param, first, last, item.signature));
+    }
+
+    function badLengths(address target, Vector memory item, bool longSignature) internal view override {
+        signatureLengths(target, item, longSignature);
+    }
+
+    function testXmss144DirtyPadding() public {
+        address target = deployXmss144();
+        Vector memory item = vector(fixtureFunctions("xmss_144"), 0, false);
+        bytes memory key = item.key;
+        bytes memory message = item.message;
+        bytes32 root;
+        bytes32 param;
+        bytes32 first;
+        bytes32 last;
+        assembly ("memory-safe") {
+            root := shl(112, shr(112, mload(add(key, 32))))
+            param := shl(112, shr(112, mload(add(key, 50))))
+            first := mload(add(message, 32))
+            last := shl(224, shr(224, mload(add(message, 64))))
+        }
+        Fixed36Verifier verifier = Fixed36Verifier(target);
+        require(verifier.verify(root, param, first, last, item.signature), "clean padding should pass");
+        for (uint256 mask = 1; mask < 8; ++mask) {
+            bytes32 dirtyRoot = (mask & 1) != 0 ? (root | bytes32(uint256(1))) : root;
+            bytes32 dirtyParam = (mask & 2) != 0 ? (param | bytes32(uint256(1))) : param;
+            bytes32 dirtyLast = (mask & 4) != 0 ? (last | bytes32(uint256(1))) : last;
+            require(!verifier.verify(dirtyRoot, dirtyParam, first, dirtyLast, item.signature), "dirty padding accepted");
+        }
     }
 }
 
