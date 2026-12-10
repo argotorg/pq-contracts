@@ -8,17 +8,17 @@ Gas for one accepting verification:
 
 | Scheme | [Fe](fe/) | [Core Solidity](core-solidity/) (Sonatina) | Core Solidity (Yul) | [Classic Solidity](solidity/) | Classic Solidity (SSA-CFG) | [Upstream reference](solidity/reference/) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leanXMSS | 27,367 | 28,422 | 42,083 | 43,218 | 65,123 | |
-| leanSPHINCS (EIP-8141) | 110,229 | 116,946 | 142,691 | 201,583 | 264,355 | |
-| leanSPHINCS (newer design) | 128,948 | 130,398 | 153,440 | 206,362 | 305,429 | 81,950 |
+| leanXMSS | 24,347 | 28,422 | 42,083 | 43,218 | 65,123 | |
+| leanSPHINCS (EIP-8141) | 102,055 | 116,946 | 142,691 | 201,583 | 264,355 | |
+| leanSPHINCS (newer design) | 115,296 | 130,398 | 153,440 | 206,362 | 305,429 | 81,950 |
 
 Runtime bytes:
 
 | Scheme | Fe | Core Solidity (Sonatina) | Core Solidity (Yul) | Classic Solidity | Classic Solidity (SSA-CFG) | Upstream reference |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leanXMSS | 707 | 1,019 | 1,684 | 1,502 | 2,154 | |
-| leanSPHINCS (EIP-8141) | 996 | 1,313 | 2,078 | 2,113 | 2,769 | |
-| leanSPHINCS (newer design) | 1,082 | 1,418 | 2,098 | 2,548 | 2,960 | 11,582 |
+| leanXMSS | 810 | 1,019 | 1,684 | 1,502 | 2,154 | |
+| leanSPHINCS (EIP-8141) | 989 | 1,313 | 2,078 | 2,113 | 2,769 | |
+| leanSPHINCS (newer design) | 1,043 | 1,418 | 2,098 | 2,548 | 2,960 | 11,582 |
 
 The SSA-CFG column is the same Solidity source compiled with `--experimental --via-ssa-cfg --optimize` by a development build of solc (0.9.1-develop), which is the only place that code generator exists. That build's ordinary IR pipeline gives 42,871, 202,684 and 200,611 gas.
 
