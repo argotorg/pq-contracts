@@ -1,7 +1,7 @@
 pragma solcore;
 
 import * from std;
-import { keccak256, mload, mstore, shl, shr } from std.opcodes;
+import { byte as evmByte, keccak256, mload, mstore, shl, shr } from std.opcodes;
 
 export {
     // Legacy exports kept until leanSPHINCS and PrimitiveChecks move onto the unified verifier.
@@ -126,7 +126,7 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
     if (width == 0 || width > 32) {
         panic(0x51);
     }
-    if (bits != 2 && bits != 4) {
+    if (!((width == 16 && bits == 2) || (width == 18 && bits == 4))) {
         panic(0x52);
     }
     if (chains * bits != 8 * width) {
@@ -136,6 +136,42 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
         panic(0x54);
     }
     return 1;
+}
+
+// Sum all Winternitz digits in the top `digestWidth` bytes in parallel (SWAR).
+// Byte and intra-byte digit order only permute summands, so the sum is order-invariant.
+function digitSum<s>(p: Proxy<s>, digest: word) returns (word) where s: SchemeParams {
+    if (SchemeParams.digitBits(p) == 2) {
+        let d: word = shr(128, digest);
+        let m2: word = 0x33333333333333333333333333333333;
+        let s: word = (d & m2) + (shr(2, d) & m2);
+        let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+        s = (s + shr(4, s)) & m4;
+        return evmByte(16, s * 0x01010101010101010101010101010101);
+    }
+    let d: word = shr(112, digest);
+    let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+    let s: word = (d & m4) + (shr(4, d) & m4);
+    let m8: word = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff;
+    s = (s & m8) + (shr(8, s) & m8);
+    return shr(128, s * 0x000100010001000100010001000100010001) & 0xffff;
+}
+
+// Reorder intra-byte 2-bit digits into MSB-first order when the scheme is little-endian,
+// so every scheme consumes digits via the same constant-shift loop.
+function normalizeDigits<s>(p: Proxy<s>, digest: word) returns (word) where s: SchemeParams {
+    match (SchemeParams.digitOrder(p)) {
+        case .BigEndian {
+            return digest;
+        }
+        case .LittleEndian {
+            let d: word = shr(128, digest);
+            let m2: word = 0x33333333333333333333333333333333;
+            let t: word = shl(2, d & m2) | (shr(2, d) & m2);
+            let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+            return shl(128, shl(4, t & m4) | (shr(4, t) & m4));
+        }
+    }
 }
 
 function schemeDigit<s>(p: Proxy<s>, digest: word, chain: word) returns (word) where s: SchemeParams {
@@ -172,25 +208,22 @@ function recoverWotsLeaf<s>(
     end: word
 ) returns (Maybe<word>) where s: SchemeParams, s: XmssHash {
     let width: word = SchemeParams.digestWidth(p);
+    let bits: word = SchemeParams.digitBits(p);
     let chains: word = chainsCount(p);
     let last: word = chainLast(p);
     let target: word = SchemeParams.targetSum(p);
 
-    let sum: word = 0;
-    let chain: word = 0;
-    while (chain < chains) {
-        sum = sum + schemeDigit(p, digest, chain);
-        chain = chain + 1;
-    }
-    if (sum != target) {
+    if (digitSum(p, digest) != target) {
         return .Nothing;
     }
 
+    let rem: word = normalizeDigits(p, digest);
     let cursor: word = end;
-    chain = 0;
+    let chain: word = 0;
     while (chain < chains) {
         let value: word = readPrefix(wots.chains + chain * width, width);
-        let step: word = schemeDigit(p, digest, chain);
+        let step: word = shr(256 - bits, rem);
+        rem = shl(bits, rem);
         while (step < last) {
             value = XmssHash.stepHash(p, seed, leafIndex, work, chain, step, value);
             step = step + 1;
