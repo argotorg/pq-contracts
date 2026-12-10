@@ -2,7 +2,7 @@
 
 An account, a migrator and a paymaster for Ethereum's frame transactions (EIP-8141, with EIP-7851 for the migrator), targeting hegota-devnet-0, the first test network of the Hegotá upgrade. Each is written in classic Solidity, Fe and Core Solidity. They mirror the hand-written geas contracts that the test network's load generator uses.
 
-Each contract has its own folder with the three sources and their compiled bytecode under `build/`.
+Each contract has its own folder with the three sources and their compiled bytecode under `build/`. The builds that go through Sonatina also have a `.geas` listing there, which assembles back to the same creation bytecode with [geas](https://github.com/fjl/geas/tree/b2e2b0003c01765e5a9bd68d992dddfc2067d0b0).
 
 ## Size and gas
 
