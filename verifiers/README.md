@@ -36,3 +36,9 @@ forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 ```
 
 The Fe builds run in the same Foundry harness as the others, through the same `verify(bytes,bytes,bytes)` interface. The Fe and Core Solidity (Sonatina) builds share a backend. Both were built with Sonatina at `eeaf2fddca`, Fe at `897b3418a7`.
+
+A differential fuzz suite feeds the same inputs to every build of each scheme and requires identical results. After building the bytecode above:
+
+```sh
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv
+```
