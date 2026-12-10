@@ -2,11 +2,25 @@
 
 Each implementation shares its Keccak, WOTS+C, and Merkle path code across the three schemes. The two leanSPHINCS designs use the same verifier with different parameter sets.
 
-| Scheme | [Fe](fe/) | [Core Solidity](core-solidity/) | [Classic Solidity](solidity/) | [Upstream reference](solidity/reference/) |
-| --- | --- | --- | --- | --- |
-| leanXMSS | vectors pass (27,885 gas) | vectors pass (Sonatina 28,422 gas, Yul 42,083 gas) | vectors pass (43,218 gas) | |
-| leanSPHINCS (EIP-8141) | vectors pass (112,582 gas) | vectors pass (Sonatina 116,946 gas, Yul 142,691 gas) | vectors pass (201,583 gas) | |
-| leanSPHINCS (newer design) | vectors pass (131,240 gas) | vectors pass (Sonatina 130,398 gas, Yul 153,440 gas) | vectors pass (206,362 gas) | vectors pass (81,950 gas) |
+Every implementation passes the reference vectors and the mutation sets.
+
+Gas for one accepting verification:
+
+| Scheme | [Fe](fe/) | [Core Solidity](core-solidity/) (Sonatina) | Core Solidity (Yul) | [Classic Solidity](solidity/) | Classic Solidity (SSA-CFG) | [Upstream reference](solidity/reference/) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| leanXMSS | 27,885 | 28,422 | 42,083 | 43,218 | 65,123 | |
+| leanSPHINCS (EIP-8141) | 112,582 | 116,946 | 142,691 | 201,583 | 264,355 | |
+| leanSPHINCS (newer design) | 131,240 | 130,398 | 153,440 | 206,362 | 305,429 | 81,950 |
+
+Runtime bytes:
+
+| Scheme | Fe | Core Solidity (Sonatina) | Core Solidity (Yul) | Classic Solidity | Classic Solidity (SSA-CFG) | Upstream reference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| leanXMSS | 714 | 1,019 | 1,684 | 1,502 | 2,154 | |
+| leanSPHINCS (EIP-8141) | 1,010 | 1,313 | 2,078 | 2,113 | 2,769 | |
+| leanSPHINCS (newer design) | 1,089 | 1,418 | 2,098 | 2,548 | 2,960 | 11,582 |
+
+The SSA-CFG column is the same Solidity source compiled with `--experimental --via-ssa-cfg --optimize` by a development build of solc (0.9.1-develop), which is the only place that code generator exists. That build's ordinary IR pipeline gives 42,871, 202,684 and 200,611 gas.
 
 Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The reference uses its fixed-width key and message ABI. The variable-length verifiers also check short keys and messages.
 
