@@ -5,6 +5,7 @@ use core::num::swap_bytes
 use core::ops::{Eq, WrappingMul}
 use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
+use std::evm::ops::byte
 
 /// Repeat a single byte `count` times into the low `count` bytes of a `u256`.
 pub(ingot) const fn repeat_byte(_ byte: u8, _ count: usize) -> u256 {
@@ -130,7 +131,7 @@ pub(ingot) trait NodeStep<const N: usize, const WORK_CAP: usize> {
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
 /// writing each endpoint into `compression` starting at `comp_offset` and
 /// hashing `comp_offset + W::CHAINS * W::N` bytes.
-#[inline(always)]
+#[arithmetic(unchecked)]
 pub(ingot) fn wots_complete<
     W: WotsParams,
     const WORK_CAP: usize,
@@ -148,46 +149,35 @@ pub(ingot) fn wots_complete<
     if wots_digit_sum<W>(digest) != W::TARGET_SUM {
         return Option::None
     }
-    var src_off = chains_offset
-    var comp_off = comp_offset
     var rem = digest.raw
-    if W::LEAST_FIRST {
-        var chain: usize = 0
-        for _ in 0..W::N {
-            var byte_val: usize = (rem >> 248).downcast_truncate()
-            rem <<= 8
-            for _ in 0..W::DIGITS_PER_BYTE {
-                let digit = byte_val & W::MAX_DIGIT
-                byte_val >>= W::DIGIT_BITS
-                var value = read_digest<W::N>(signature, src_off)
-                for from in digit..W::MAX_DIGIT {
-                    value = domain.step_hash(mut work, chain, from, value)
-                }
-                compression.write_digest(offset: comp_off, value)
-                src_off += W::N
-                comp_off += W::N
-                chain += 1
-            }
-        }
-    } else {
-        let top_shift = (256 - W::DIGIT_BITS) as u256
-        let step_shift = W::DIGIT_BITS as u256
-        for chain in 0..W::CHAINS {
-            let digit: usize = (rem >> top_shift).downcast_truncate()
+    let top_shift = (256 - W::DIGIT_BITS) as u256
+    let step_shift = W::DIGIT_BITS as u256
+    var chain: usize = 0
+    while chain < W::CHAINS {
+        let digit: usize = if W::LEAST_FIRST {
+            let b = byte(pos: (chain / W::DIGITS_PER_BYTE) as u256, value: digest.raw)
+            let shift = ((chain % W::DIGITS_PER_BYTE) * W::DIGIT_BITS) as u256
+            let d: usize = (b >> shift).downcast_truncate()
+            d & W::MAX_DIGIT
+        } else {
+            let d: usize = (rem >> top_shift).downcast_truncate()
             rem <<= step_shift
-            var value = read_digest<W::N>(signature, src_off)
-            for from in digit..W::MAX_DIGIT {
-                value = domain.step_hash(mut work, chain, from, value)
-            }
-            compression.write_digest(offset: comp_off, value)
-            src_off += W::N
-            comp_off += W::N
+            d
         }
+        let delta = chain * W::N
+        var value = read_digest<W::N>(signature, chains_offset + delta)
+        var from = digit
+        while from < W::MAX_DIGIT {
+            value = domain.step_hash(mut work, chain, from, value)
+            from += 1
+        }
+        compression.write_digest(offset: comp_offset + delta, value)
+        chain += 1
     }
     Option::Some(compression.digest<W::N>(comp_offset + W::CHAINS * W::N))
 }
 
-#[inline(always)]
+#[arithmetic(unchecked)]
 pub(ingot) fn merkle_fold<const N: usize, const WORK_CAP: usize, H: NodeStep<N, WORK_CAP>>(
     _ domain: H,
     _ work: mut Scratch<WORK_CAP>,
@@ -199,17 +189,14 @@ pub(ingot) fn merkle_fold<const N: usize, const WORK_CAP: usize, H: NodeStep<N, 
 ) -> Digest<N> {
     var node = leaf
     var index = leaf_index
-    var sib_off = path_offset
-    for level in 0..height {
-        let sibling = read_digest<N>(signature, sib_off)
+    var level: usize = 0
+    while level < height {
+        let sibling = read_digest<N>(signature, path_offset + level * N)
         let right_child = index & 1 == 1
         index >>= 1
-        node = if right_child {
-            domain.node_hash(mut work, level + 1, index, sibling, node)
-        } else {
-            domain.node_hash(mut work, level + 1, index, node, sibling)
-        }
-        sib_off += N
+        let (left, right) = if right_child { (sibling, node) } else { (node, sibling) }
+        level += 1
+        node = domain.node_hash(mut work, level, index, left, right)
     }
     node
 }
