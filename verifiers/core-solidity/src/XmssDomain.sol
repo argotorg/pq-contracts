@@ -4,42 +4,9 @@ import * from std;
 import { keccak256, mload, mstore, mstore8, shl, shr } from std.opcodes;
 import * from HashSig;
 
-export {
-    Xmss,
-    XmssSignature(*),
-    XmssDomain(*),
-    reverse32,
-    xmssAddress,
-    parseXmssSignature,
-    verifyXmss
-};
+export { Xmss, xmssAddress, xmssNodeAddress };
 
 enum Xmss {}
-
-struct XmssSignature {
-    leafIndex: word;
-    leafLeTop: word;
-    randomizer: word;
-    wots: WotsOpening;
-    path: MerklePath;
-}
-
-struct XmssRequest {
-    key: PublicKey;
-    message: word;
-    signature: XmssSignature;
-}
-
-function reverse32(value: word) returns (word) {
-    let swapped: word = shl(8, value & 0x00ff00ff) | (shr(8, value) & 0x00ff00ff);
-    return shl(16, swapped & 0xffff) | shr(16, swapped);
-}
-
-// Byte-reverse a 32-bit unsigned integer directly into the top 32 bits of a word.
-function reverse32Top(value: word) returns (word) {
-    let swapped: word = shl(8, value & 0x00ff00ff) | (shr(8, value) & 0x00ff00ff);
-    return shl(240, swapped) | shl(224, shr(16, swapped));
-}
 
 // LE32(lo) || LE24(hi) || (tag | step << 5) || zeroes.
 function xmssAddress(tag: word, step: word, hi: word, lo: word) returns (word) {
@@ -52,6 +19,9 @@ function xmssNodeAddress(height: word, index: word) returns (word) {
 }
 
 impl SchemeParams<Xmss> {
+    function authKind(p: Proxy<Xmss>) returns (AuthKind) {
+        return .SingleTree;
+    }
     function digestWidth(p: Proxy<Xmss>) returns (word) {
         return 16;
     }
@@ -67,17 +37,70 @@ impl SchemeParams<Xmss> {
     function digitOrder(p: Proxy<Xmss>) returns (DigitOrder) {
         return .LittleEndian;
     }
+    function chainCount(p: Proxy<Xmss>) returns (word) {
+        return 64;
+    }
     function targetSum(p: Proxy<Xmss>) returns (word) {
         return 133;
     }
-    function treeHeight(p: Proxy<Xmss>) returns (word) {
+    function forsTrees(p: Proxy<Xmss>) returns (word) {
+        return 0;
+    }
+    function forsHeight(p: Proxy<Xmss>) returns (word) {
+        return 0;
+    }
+    function bottomHeight(p: Proxy<Xmss>) returns (word) {
         return 32;
+    }
+    function middleHeight(p: Proxy<Xmss>) returns (word) {
+        return 0;
+    }
+    function topHeight(p: Proxy<Xmss>) returns (word) {
+        return 0;
     }
 }
 
-impl XmssHash<Xmss> {
+impl TweakHash<Xmss> {
+    function parsePublicKey(p: Proxy<Xmss>, keyPtr: word) returns (PublicKey) {
+        // leanXMSS encodes root || seed (opposite of leanSPHINCS).
+        return PublicKey(mload(keyPtr + 16), mload(keyPtr));
+    }
+
+    function hashDirectMessage(p: Proxy<Xmss>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
+    returns (word)
+    {
+        mstore(shortBuf + 16, leafLeTop | shl(192, 12));
+        mstore(shortBuf + 32, mload(message));
+        mstore(shortBuf + 64, randomizer);
+        return keccak256(shortBuf, 80);
+    }
+
+    function hashHypertreeMessage(
+        p: Proxy<Xmss>,
+        shortBuf: word,
+        randomizer: word,
+        key: PublicKey,
+        message: word
+    ) returns (MessageDigest) {
+        return MessageDigest(0, 0);
+    }
+
+    function hashWotsEncoding(p: Proxy<Xmss>, shortBuf: word, otsBase: word, current: word, counterWord: word)
+    returns (word)
+    {
+        return 0;
+    }
+
+    function hashForsLeaf(p: Proxy<Xmss>, shortBuf: word, treeBase: word, index: word, secret: word) returns (word) {
+        return 0;
+    }
+
+    function prepareForsRoots(p: Proxy<Xmss>, scratch: Scratch, layer: word, tree: word, leaf: word) returns (word) {
+        return 0;
+    }
+
     function prepareWots(p: Proxy<Xmss>, scratch: Scratch, otsBase: word) returns (word) {
-        // Seed TWEAK_LEAF address in leafBuf and the invariant TWEAK_CHAIN prefix in shortBuf once.
+        // Seed TWEAK_LEAF in leafBuf and invariant TWEAK_CHAIN prefix in shortBuf once.
         mstore(scratch.leafBuf + 16, otsBase | shl(192, 2));
         mstore(scratch.shortBuf + 16, otsBase | shl(192, 1));
         return scratch.leafBuf + 32;
@@ -111,101 +134,7 @@ impl XmssHash<Xmss> {
         return keccak256(shortBuf, 64);
     }
 
-    function messageHash(p: Proxy<Xmss>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
-    returns (word)
-    {
-        mstore(shortBuf + 16, leafLeTop | shl(192, 12));
-        mstore(shortBuf + 32, mload(message));
-        mstore(shortBuf + 64, randomizer);
-        return keccak256(shortBuf, 80);
-    }
-}
-
-function parseXmssSignature<s>(p: Proxy<s>, sigPtr: word) returns (XmssSignature) where s: SchemeParams {
-    let width: word = SchemeParams.digestWidth(p);
-    let chains: word = chainsCount(p);
-    let height: word = SchemeParams.treeHeight(p);
-    let headWord: word = mload(sigPtr);
-    let leafLeTop: word = shl(224, shr(224, headWord));
-    let leafIndex: word = reverse32(shr(224, headWord));
-    let randomizer: word = mload(sigPtr + 4);
-    let chainsStart: word = sigPtr + 4 + width;
-    let pathStart: word = chainsStart + chains * width;
-    return XmssSignature(leafIndex, leafLeTop, randomizer, WotsOpening(chainsStart), MerklePath(pathStart, height));
-}
-
-function parseXmssRequest<s>(
-    p: Proxy<s>,
-    key: memory<bytes>,
-    message: memory<bytes>,
-    signature: memory<bytes>
-) returns (Maybe<XmssRequest>) where s: SchemeParams {
-    let width: word = SchemeParams.digestWidth(p);
-    let chains: word = chainsCount(p);
-    let height: word = SchemeParams.treeHeight(p);
-    let sigLen: word = 4 + width + chains * width + height * width;
-    if (MemorySize.len(key) != keyLength(p) || MemorySize.len(message) != SchemeParams.messageLength(p)
-        || MemorySize.len(signature) != sigLen) {
-        return .Nothing;
-    }
-    let keyPtr: word = MemoryPointer.ptr(key);
-    let root: word = mload(keyPtr);
-    let seed: word = mload(keyPtr + width);
-    let sig: XmssSignature = parseXmssSignature(p, MemoryPointer.ptr(signature));
-    return .Just(XmssRequest(PublicKey(seed, root), MemoryPointer.ptr(message), sig));
-}
-
-function verifyXmss<s>(
-    p: Proxy<s>,
-    key: memory<bytes>,
-    message: memory<bytes>,
-    signature: memory<bytes>
-) returns (bool) where s: SchemeParams, s: XmssHash {
-    let valid: comptime<word> = validateSchemeParams(p);
-    match (parseXmssRequest(p, key, message, signature)) {
-        case .Nothing {
-            return false;
-        }
-        case .Just(req) {
-            let scratch: Scratch = allocateScratch(p, req.key.seed);
-            let digest: word = XmssHash.messageHash(
-                p, scratch.shortBuf, req.signature.leafLeTop, req.message, req.signature.randomizer
-            );
-            match (recoverWotsLeaf(p, scratch, req.signature.leafLeTop, digest, req.signature.wots)) {
-                case .Nothing {
-                    return false;
-                }
-                case .Just(leaf) {
-                    let computed: word = foldMerklePath(
-                        p, scratch.shortBuf, 0, req.signature.path, leaf, req.signature.leafIndex
-                    );
-                    return digestsEqual(p, computed, req.key.root);
-                }
-            }
-        }
-    }
-}
-
-// Legacy domain retained for PrimitiveChecks until unification.
-struct XmssDomain {
-    seed: word;
-    leafIndex: word;
-}
-
-impl ChainHash<XmssDomain> {
-    function stepHash(domain: XmssDomain, work: word, chain: word, step: word, value: word) returns (word) {
-        let payload = begin(work, domain.seed, 16, xmssAddress(1, step, 0, domain.leafIndex), 16);
-        mstore(payload, value);
-        mstore(payload + 16, shl(248, chain));
-        return prefix(keccak256(work, 64), 16);
-    }
-}
-
-impl NodeHash<XmssDomain> {
-    function parentHash(domain: XmssDomain, work: word, height: word, index: word, left: word, right: word) returns (word) {
-        let payload = begin(work, domain.seed, 16, xmssAddress(3, 0, height, index), 16);
-        mstore(payload, left);
-        mstore(payload + 16, right);
-        return prefix(keccak256(work, 64), 16);
+    function addressBase(p: Proxy<Xmss>, layer: word, tree: word, keypair: word, tag: word) returns (word) {
+        return 0;
     }
 }

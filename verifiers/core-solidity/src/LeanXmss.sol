@@ -2,10 +2,11 @@ pragma solcore;
 
 import * from std;
 import * from std.dispatch;
-import { Xmss, verifyXmss } from XmssDomain;
+import { verifySignature } from HashSig;
+import { Xmss } from XmssDomain;
 
 contract LeanXmss {
     function verify(key: memory<bytes>, message: memory<bytes>, signature: memory<bytes>) public returns (bool) {
-        return verifyXmss(@Xmss, key, message, signature);
+        return verifySignature(@Xmss, key, message, signature);
     }
 }

@@ -2,10 +2,11 @@ pragma solcore;
 
 import * from std;
 import * from std.dispatch;
-import { Eip8141, verifySphincs } from LeanSphincs;
+import { verifySignature } from HashSig;
+import { Eip8141 } from LeanSphincs;
 
 contract LeanSphincsV1 {
     function verify(key: memory<bytes>, message: memory<bytes>, signature: memory<bytes>) public returns (bool) {
-        return verifySphincs(Eip8141.Eip8141, key, message, signature);
+        return verifySignature(@Eip8141, key, message, signature);
     }
 }
