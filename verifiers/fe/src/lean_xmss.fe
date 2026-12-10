@@ -5,8 +5,10 @@ use core::num::swap_bytes
 use ingot::primitives::{
     ChainStep,
     Digest,
+    LeafBuf,
     NodeStep,
     Scratch,
+    WorkBuf,
     WotsParams,
     WotsSpec,
     merkle_fold,
@@ -89,42 +91,44 @@ struct Domain<X: XmssParams> {
     chain_base: u256,
 }
 
-impl<X: XmssParams> ChainStep<X::Wots::N, X::MESSAGE_INPUT_LEN> for Domain<X> {
+impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
     #[inline(always)]
     fn step_hash(
         self,
-        _ work: mut Scratch<X::MESSAGE_INPUT_LEN>,
         _ chain: usize,
         _ from: usize,
         _ value: Digest<X::Wots::N>,
-    ) -> Digest<X::Wots::N> {
+    ) -> Digest<X::Wots::N>
+        uses (work: mut WorkBuf)
+    {
         // Spec §A.4: LE32(e) || 0^3 || (CHAIN | (from << 5)) || 0^8.
         work.write_word(offset: X::Wots::N, self.chain_base | ((from as u256) << 197))
-        work.write_digest(offset: X::PREFIX_LEN, value)
+        work.write_word(offset: X::PREFIX_LEN, value.raw)
         // Spec §A.4: LE128(chain), with chain < 256.
         work.write_word(offset: X::PREFIX_LEN + X::Wots::N, (chain as u256) << 248)
-        work.digest<X::Wots::N>(X::STEP_INPUT_LEN)
+        Digest<X::Wots::N>::from_raw(work.keccak(X::STEP_INPUT_LEN))
     }
 }
 
-impl<X: XmssParams> NodeStep<X::Wots::N, X::MESSAGE_INPUT_LEN> for Domain<X> {
+impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     #[inline(always)]
     fn node_hash(
         self,
-        _ work: mut Scratch<X::MESSAGE_INPUT_LEN>,
         _ height: usize,
         _ index: u64,
         _ left: Digest<X::Wots::N>,
         _ right: Digest<X::Wots::N>,
-    ) -> Digest<X::Wots::N> {
+    ) -> Digest<X::Wots::N>
+        uses (work: mut WorkBuf)
+    {
         // Spec §A.4: LE32(index) || LE24(height) || NODE || 0^8 (height in 1..=32).
         let idx32: u32 = index.downcast_unchecked()
         let idx_le = (swap_bytes(idx32) as u256) << 224
         let addr = idx_le | ((height as u256) << 216) | NODE_TAG
         work.write_word(offset: X::Wots::N, addr)
-        work.write_digest(offset: X::PREFIX_LEN, left)
-        work.write_digest(offset: X::PREFIX_LEN + X::Wots::N, right)
-        work.digest<X::Wots::N>(X::STEP_INPUT_LEN)
+        work.write_word(offset: X::PREFIX_LEN, left.raw)
+        work.write_word(offset: X::PREFIX_LEN + X::Wots::N, right.raw)
+        Digest<X::Wots::N>::from_raw(work.keccak(X::STEP_INPUT_LEN))
     }
 }
 
@@ -172,25 +176,27 @@ pub(ingot) fn verify_with<X: XmssParams>(
     compression.write_word(offset: X::Wots::N, leaf_index_le | LEAF_TAG)
 
     let domain = Domain<X> { chain_base: leaf_index_le | CHAIN_TAG }
-    let Option::Some(leaf) = wots_complete<X::Wots, X::MESSAGE_INPUT_LEN, X::LEAF_INPUT_LEN, Domain<X>>(
-        digest,
-        signature,
-        X::CHAINS_OFFSET,
-        domain,
-        mut work,
-        mut compression,
-        X::PREFIX_LEN,
-    ) else { return false }
+    let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
+        wots_complete<X::Wots, Domain<X>>(
+            digest,
+            signature,
+            X::CHAINS_OFFSET,
+            domain,
+            X::PREFIX_LEN,
+        )
+    }
+    let Option::Some(leaf) = leaf_opt else { return false }
 
-    merkle_fold<X::Wots::N, X::MESSAGE_INPUT_LEN, Domain<X>>(
-        domain,
-        mut work,
-        leaf,
-        leaf_index as u64,
-        X::HEIGHT,
-        signature,
-        X::PATH_OFFSET,
-    ) == root
+    with (WorkBuf = mut work) {
+        merkle_fold<X::Wots::N, Domain<X>>(
+            domain,
+            leaf,
+            leaf_index as u64,
+            X::HEIGHT,
+            signature,
+            X::PATH_OFFSET,
+        )
+    } == root
 }
 
 pub fn verify(_ public_key: MemSpan, _ message: MemSpan, _ signature: MemSpan) -> bool {

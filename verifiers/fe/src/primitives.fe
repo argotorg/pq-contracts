@@ -113,39 +113,50 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(_ digest: Digest<W::N>) -> usize {
     sum
 }
 
-pub(ingot) trait ChainStep<const N: usize, const WORK_CAP: usize> {
-    fn step_hash(self, _ work: mut Scratch<WORK_CAP>, _ chain: usize, _ from: usize, _ value: Digest<N>) -> Digest<N>
+/// Effect capability for the short per-step preimage scratchpad (chain steps,
+/// Merkle nodes, message digests). Distinct from `LeafBuf` so helper functions
+/// declare at the type level which buffer they may touch.
+pub(ingot) trait WorkBuf {
+    fn write_word(mut self, offset: usize, _ value: u256)
+    fn keccak(self, _ len: usize) -> u256
 }
 
-pub(ingot) trait NodeStep<const N: usize, const WORK_CAP: usize> {
+/// Effect capability for the long leaf-compression scratchpad (WOTS+C public
+/// key and FORS root compression).
+pub(ingot) trait LeafBuf {
+    fn write_word(mut self, offset: usize, _ value: u256)
+    fn keccak(self, _ len: usize) -> u256
+}
+
+pub(ingot) trait ChainStep<const N: usize> {
+    fn step_hash(self, _ chain: usize, _ from: usize, _ value: Digest<N>) -> Digest<N>
+        uses (work: mut WorkBuf)
+}
+
+pub(ingot) trait NodeStep<const N: usize> {
     fn node_hash(
         self,
-        _ work: mut Scratch<WORK_CAP>,
         _ height: usize,
         _ index: u64,
         _ left: Digest<N>,
         _ right: Digest<N>,
     ) -> Digest<N>
+        uses (work: mut WorkBuf)
 }
 
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
 /// writing each endpoint into `compression` starting at `comp_offset` and
 /// hashing `comp_offset + W::CHAINS * W::N` bytes.
 #[arithmetic(unchecked)]
-pub(ingot) fn wots_complete<
-    W: WotsParams,
-    const WORK_CAP: usize,
-    const COMP_CAP: usize,
-    H: ChainStep<W::N, WORK_CAP>,
->(
+pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>>(
     _ digest: Digest<W::N>,
     _ signature: MemSpan,
     _ chains_offset: usize,
     _ domain: H,
-    _ work: mut Scratch<WORK_CAP>,
-    _ compression: mut Scratch<COMP_CAP>,
     _ comp_offset: usize,
-) -> Option<Digest<W::N>> {
+) -> Option<Digest<W::N>>
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+{
     if wots_digit_sum<W>(digest) != W::TARGET_SUM {
         return Option::None
     }
@@ -168,25 +179,26 @@ pub(ingot) fn wots_complete<
         var value = read_digest<W::N>(signature, chains_offset + delta)
         var from = digit
         while from < W::MAX_DIGIT {
-            value = domain.step_hash(mut work, chain, from, value)
+            value = domain.step_hash(chain, from, value)
             from += 1
         }
-        compression.write_digest(offset: comp_offset + delta, value)
+        compression.write_word(offset: comp_offset + delta, value.raw)
         chain += 1
     }
-    Option::Some(compression.digest<W::N>(comp_offset + W::CHAINS * W::N))
+    Option::Some(Digest<W::N>::from_raw(compression.keccak(comp_offset + W::CHAINS * W::N)))
 }
 
 #[arithmetic(unchecked)]
-pub(ingot) fn merkle_fold<const N: usize, const WORK_CAP: usize, H: NodeStep<N, WORK_CAP>>(
+pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>>(
     _ domain: H,
-    _ work: mut Scratch<WORK_CAP>,
     _ leaf: Digest<N>,
     _ leaf_index: u64,
     _ height: usize,
     _ signature: MemSpan,
     _ path_offset: usize,
-) -> Digest<N> {
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
     var node = leaf
     var index = leaf_index
     var level: usize = 0
@@ -196,7 +208,7 @@ pub(ingot) fn merkle_fold<const N: usize, const WORK_CAP: usize, H: NodeStep<N, 
         index >>= 1
         let (left, right) = if right_child { (sibling, node) } else { (node, sibling) }
         level += 1
-        node = domain.node_hash(mut work, level, index, left, right)
+        node = domain.node_hash(level, index, left, right)
     }
     node
 }
@@ -279,6 +291,30 @@ impl<const CAP: usize> Scratch<CAP> {
     #[inline(always)]
     pub(ingot) fn digest<const N: usize>(self, _ len: usize) -> Digest<N> {
         Digest<N>::from_raw(self.keccak(len))
+    }
+}
+
+impl<const CAP: usize> WorkBuf for Scratch<CAP> {
+    #[inline(always)]
+    fn write_word(mut self, offset: usize, _ value: u256) {
+        self.write_word(offset, value)
+    }
+
+    #[inline(always)]
+    fn keccak(self, _ len: usize) -> u256 {
+        self.keccak(len)
+    }
+}
+
+impl<const CAP: usize> LeafBuf for Scratch<CAP> {
+    #[inline(always)]
+    fn write_word(mut self, offset: usize, _ value: u256) {
+        self.write_word(offset, value)
+    }
+
+    #[inline(always)]
+    fn keccak(self, _ len: usize) -> u256 {
+        self.keccak(len)
     }
 }
 
