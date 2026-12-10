@@ -24,6 +24,6 @@ contract LeanMigrator {
         (bytes32 key, bytes32 implementation) = abi.decode(msg.data, (bytes32, bytes32));
         publicKey = key;
         // The instruction takes the low 160 bits of the word, so the conversion truncates like it does.
-        if (!setselfdelegate(address(uint160(uint256(implementation))))) revert();
+        setselfdelegate(address(uint160(uint256(implementation))));
     }
 }

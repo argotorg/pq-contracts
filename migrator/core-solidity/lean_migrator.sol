@@ -15,8 +15,6 @@ contract LeanMigrator {
                 revert_(0, 0);
             }
             key = bytes32(calldataload(0));
-            if (setselfdelegate(calldataload(32)) == 0) {
-                revert_(0, 0);
-            }
+            setselfdelegate(calldataload(32));
         }
     }
