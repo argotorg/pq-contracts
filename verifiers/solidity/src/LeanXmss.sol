@@ -1,13 +1,31 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {Digest, Address, HashScratch, HashSigCore} from "./HashSig.sol";
+import {Digest, Address, HashScratch, HashSigVerifier} from "./HashSig.sol";
 
-type LeafIndex is uint32;
+/// @notice Little-endian 32-bit leaf index as encoded in bytes 0..4 of a leanXMSS signature.
+type LeafIndex is bytes4;
+
+library LeafIndexLib {
+    /// @notice Left-align the wire bytes in bits 224..255 of a leanXMSS address word (no byte swap needed).
+    function toAddressBase(LeafIndex leaf) internal pure returns (uint256) {
+        return uint256(bytes32(LeafIndex.unwrap(leaf)));
+    }
+
+    /// @notice Decode the little-endian wire bytes into an integer for Merkle path traversal.
+    function toUint(LeafIndex leaf) internal pure returns (uint256) {
+        uint256 value = uint32(LeafIndex.unwrap(leaf));
+        unchecked {
+            return ((value >> 24) & 0xff) | ((value >> 8) & 0xff00) | ((value & 0xff00) << 8) | ((value & 0xff) << 24);
+        }
+    }
+}
+
+using LeafIndexLib for LeafIndex global;
 
 /// @title LeanXmss
 /// @notice Stateless verifier for single-layer leanXMSS signatures (16-byte digests, height 32, 64 base-4 WOTS+C chains).
-contract LeanXmss {
+contract LeanXmss is HashSigVerifier {
     uint256 internal constant WIDTH = 16;
     uint256 internal constant ADDRESS_LENGTH = 16;
     uint256 internal constant PREFIX_LENGTH = 32;
@@ -35,25 +53,27 @@ contract LeanXmss {
         if (key.length != 32 || message.length != 32 || signature.length != SIGNATURE_LENGTH) {
             return false;
         }
+        // Pin length as a compile-time constant so subsequent calldata slices fold `end == SIGNATURE_LENGTH`.
+        bytes calldata sig = signature[0:SIGNATURE_LENGTH];
 
         Digest root = Digest.wrap(bytes32(bytes16(key[0:16])));
         Digest seed = Digest.wrap(bytes32(bytes16(key[16:32])));
-        bytes4 leafIndexLE = bytes4(signature[0:4]);
-        // Raw little-endian leaf index left-aligned in bits 224..255 of the address word.
-        uint256 leafAddrBase = uint256(bytes32(leafIndexLE));
+        LeafIndex leafIndex = LeafIndex.wrap(bytes4(sig[0:4]));
+        uint256 leafAddrBase = leafIndex.toAddressBase();
 
         bytes memory scratch = HashScratch.alloc(SCRATCH_CAPACITY);
         HashScratch.write(scratch, 0, Digest.unwrap(seed));
         HashScratch.write(scratch, WIDTH, bytes32(leafAddrBase | (uint256(TWEAK_MESSAGE) << 192)));
         HashScratch.write(scratch, PREFIX_LENGTH, bytes32(message[0:32]));
-        HashScratch.write(scratch, PREFIX_LENGTH + 32, bytes32(bytes16(signature[4:20])));
+        HashScratch.write(scratch, PREFIX_LENGTH + 32, bytes32(bytes16(sig[4:20])));
         bytes32 digestWord = HashScratch.keccak(scratch, 0, MSG_INPUT_LENGTH);
 
         HashScratch.write(scratch, LEAF_BASE, Digest.unwrap(seed));
         HashScratch.write(scratch, LEAF_BASE + WIDTH, bytes32(leafAddrBase | (uint256(TWEAK_LEAF) << 192)));
 
-        (bool valid, Digest leaf) = HashSigCore.wotsLeaf(
-            signature[CHAINS_OFFSET:PATH_OFFSET],
+        (bool valid, Digest leaf) = _wotsLeaf(
+            sig,
+            CHAINS_OFFSET,
             digestWord,
             scratch,
             LEAF_BASE,
@@ -61,15 +81,13 @@ contract LeanXmss {
             leafAddrBase | (uint256(TWEAK_CHAIN) << 192),
             WIDTH,
             2,
+            CHAINS,
             TARGET_SUM,
-            true,
-            chainStepScratch
+            true
         );
         if (!valid) return false;
 
-        uint256 idx = reverse32(uint32(leafIndexLE));
-        Digest computedRoot =
-            HashSigCore.foldPath(signature[PATH_OFFSET:], WIDTH, scratch, 0, leaf, idx, HEIGHT, parentHashScratch);
+        Digest computedRoot = _foldPath(sig, PATH_OFFSET, WIDTH, scratch, 0, leaf, leafIndex.toUint(), HEIGHT);
         return computedRoot.eqPrefix(root, WIDTH);
     }
 
@@ -82,24 +100,32 @@ contract LeanXmss {
         }
     }
 
-    function chainStepScratch(bytes memory scratch, uint256 chainAddrBase, uint256 chain, uint256 step, Digest value)
+    function _chainContext(uint256, uint256 chain) internal pure override returns (uint256) {
+        // LE128(chain), with chain < 64.
+        unchecked {
+            return chain << 248;
+        }
+    }
+
+    function _chainStep(bytes memory scratch, uint256 chainAddrBase, uint256 chainWord, uint256 step, Digest value)
         internal
         pure
+        override
         returns (Digest)
     {
-        // Bound: step < 3, chain < 64.
+        // Bound: step < 3.
         unchecked {
             HashScratch.write(scratch, WIDTH, bytes32(chainAddrBase | (step << 197)));
             HashScratch.write(scratch, PREFIX_LENGTH, Digest.unwrap(value));
-            // LE128(chain), with chain < 64.
-            HashScratch.write(scratch, PREFIX_LENGTH + WIDTH, bytes32(chain << 248));
+            HashScratch.write(scratch, PREFIX_LENGTH + WIDTH, bytes32(chainWord));
             return Digest.wrap(HashScratch.keccak(scratch, 0, SHORT_INPUT_LENGTH));
         }
     }
 
-    function parentHashScratch(bytes memory scratch, uint256, uint256 height, uint256 index, Digest left, Digest right)
+    function _parentHash(bytes memory scratch, uint256, uint256 height, uint256 index, Digest left, Digest right)
         internal
         pure
+        override
         returns (Digest)
     {
         // Bound: height in 1..32, so LE24(height) has byte 0 == height and bytes 1..2 == 0; index < 2^32.
@@ -110,27 +136,6 @@ contract LeanXmss {
             HashScratch.write(scratch, PREFIX_LENGTH + WIDTH, Digest.unwrap(right));
             return Digest.wrap(HashScratch.keccak(scratch, 0, SHORT_INPUT_LENGTH));
         }
-    }
-
-    function chainStep(Digest seed, LeafIndex leafIndex, uint256 chain, uint256 step, Digest value)
-        internal
-        pure
-        returns (Digest)
-    {
-        bytes memory scratch = HashScratch.alloc(SHORT_INPUT_LENGTH);
-        HashScratch.write(scratch, 0, Digest.unwrap(seed));
-        uint256 chainAddrBase = (reverse32(LeafIndex.unwrap(leafIndex)) << 224) | (uint256(TWEAK_CHAIN) << 192);
-        return chainStepScratch(scratch, chainAddrBase, chain, step, value).truncate(WIDTH);
-    }
-
-    function parentHash(Digest seed, uint256 height, uint256 index, Digest left, Digest right)
-        internal
-        pure
-        returns (Digest)
-    {
-        bytes memory scratch = HashScratch.alloc(SHORT_INPUT_LENGTH);
-        HashScratch.write(scratch, 0, Digest.unwrap(seed));
-        return parentHashScratch(scratch, 0, height, index, left, right).truncate(WIDTH);
     }
 
     function reverse32(uint256 value) internal pure returns (uint256) {

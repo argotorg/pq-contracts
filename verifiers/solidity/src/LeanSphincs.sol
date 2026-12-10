@@ -1,225 +1,404 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {HashSig} from "./HashSig.sol";
+import {Digest, Address, HashScratch, HashSig, HashSigVerifier} from "./HashSig.sol";
 
-library LeanSphincs {
-    uint256 constant WOTS_HASH = 0;
-    uint256 constant WOTS_PK = 1;
-    uint256 constant TREE = 2;
-    uint256 constant FORS_TREE = 3;
-    uint256 constant FORS_ROOTS = 4;
-    uint256 constant WOTS_ENC = 7;
+/// @title LeanSphincs
+/// @notice Generic stateless verifier for leanSPHINCS, specialized at compile time through virtual
+///         pure parameter getters and two scheme hooks (address base packing and message digest).
+/// @dev Solidity 0.8.33 does not scalarize or constant-fold `memory` parameter structs across loops,
+///      whereas `internal pure virtual` overrides are completely inlined and constant-folded under via-IR.
+abstract contract LeanSphincs is HashSigVerifier {
+    uint256 internal constant WOTS_HASH = 0;
+    uint256 internal constant WOTS_PK = 1;
+    uint256 internal constant TREE = 2;
+    uint256 internal constant FORS_TREE = 3;
+    uint256 internal constant FORS_ROOTS = 4;
+    uint256 internal constant WOTS_ENC = 7;
 
-    uint256 constant FORS_HEIGHT = 10;
-    uint256 constant COUNTER_LENGTH = 4;
+    uint256 internal constant LAYERS = 3;
+    uint256 internal constant FORS_HEIGHT = 10;
+    uint256 internal constant COUNTER_LENGTH = 4;
 
-    struct Parameters {
-        uint256 width;
-        uint256 messageLength;
-        uint256 addressLength;
-        uint256 forsTrees;
-        uint256 digitBits;
-        uint256 targetSum;
-        uint256[3] heights;
-        bool framedMessage;
-    }
+    // Single scratch buffer layout:
+    //   [0..160)   message digest (up to 132 B + 28 B MSTORE slack), then short tweakable hashes
+    //              P (n) || ADRS (adrsLen) || payload (up to 2*n, max 76..80 B + slack <= 112 B)
+    //   [160..)    shared compression input: FORS_ROOTS (prefix + k*n), then WOTS_PK (prefix + v*n)
+    uint256 private constant COMPRESS_BASE = 160;
 
-    function verify(Parameters memory params, bytes calldata key, bytes calldata message, bytes calldata signature)
+    function _width() internal pure virtual returns (uint256);
+    function _messageLength() internal pure virtual returns (uint256);
+    function _addressLength() internal pure virtual returns (uint256);
+    function _forsTrees() internal pure virtual returns (uint256);
+    function _digitBits() internal pure virtual returns (uint256);
+    function _targetSum() internal pure virtual returns (uint256);
+    function _layerHeight(uint256 layer) internal pure virtual returns (uint256);
+
+    function _addressBase(uint256 layer, uint256 tree, uint256 keypair) internal pure virtual returns (uint256);
+
+    function _messageDigest(bytes memory scratch, Digest randomizer, Digest seed, Digest root, bytes calldata message)
         internal
         pure
-        returns (bool)
-    {
-        uint256 n = params.width;
-        uint256 treeBits = params.heights[1] + params.heights[2];
-        uint256 height = params.heights[0] + treeBits;
-        uint256 chains = 8 * n / params.digitBits;
-        uint256 wotsLength = COUNTER_LENGTH + chains * n;
-        uint256 layersOffset = n + params.forsTrees * (1 + FORS_HEIGHT) * n;
-        if (
-            key.length != 2 * n || message.length != params.messageLength
-                || signature.length != layersOffset + 3 * wotsLength + height * n
-        ) return false;
+        virtual
+        returns (uint256 first, uint256 second);
 
-        uint256 seed = HashSig.read(key, 0, n);
-        uint256 root = HashSig.read(key, n, n);
-        bytes memory work = new bytes(132 + 32);
-        // WOTS endpoint compression is the larger of the two compression inputs.
-        bytes memory compression = new bytes(n + params.addressLength + chains * n + 32);
-        (uint256 first, uint256 second) =
-            messageDigest(params, work, HashSig.read(signature, 0, n), seed, root, message);
+    function verify(bytes calldata key, bytes calldata message, bytes calldata signature) external pure returns (bool) {
+        uint256 n = _width();
+        uint256 adrsLen = _addressLength();
+        uint256 prefixLen;
+        uint256 chains;
+        uint256 wotsLength;
+        uint256 layersOffset;
+        uint256 signatureLength;
+        uint256 treeBits;
+        uint256 h0 = _layerHeight(0);
+        // Bound: all derived lengths are small compile-time constants (< 8192).
+        unchecked {
+            prefixLen = n + adrsLen;
+            treeBits = _layerHeight(1) + _layerHeight(2);
+            chains = (n << 3) / _digitBits();
+            wotsLength = COUNTER_LENGTH + chains * n;
+            layersOffset = n + _forsTrees() * (1 + FORS_HEIGHT) * n;
+            signatureLength = layersOffset + LAYERS * wotsLength + (h0 + treeBits) * n;
+        }
+        if (key.length != 2 * n || message.length != _messageLength() || signature.length != signatureLength) {
+            return false;
+        }
+        // Pin length as a compile-time constant so subsequent calldata slices fold `end == signatureLength`.
+        bytes calldata sig = signature[0:signatureLength];
 
-        uint256 forsBits = wholeBytes(params.forsTrees * FORS_HEIGHT);
-        uint256 tree = bits(first, second, forsBits, wholeBytes(treeBits)) & mask(treeBits);
-        uint256 leaf = bits(first, second, forsBits + wholeBytes(treeBits), wholeBytes(params.heights[0]))
-            & mask(params.heights[0]);
-        uint256 index = (tree << params.heights[0]) | leaf;
+        Digest seed = Digest.wrap(bytes32(key[0:n]));
+        Digest root = Digest.wrap(bytes32(key[n:2 * n]));
+        Digest randomizer = Digest.wrap(bytes32(sig[0:n]));
 
-        HashSig.Domain memory domain =
-            HashSig.Domain(seed, addressBase(params.addressLength, 0, tree, leaf), n, params.addressLength);
-        uint256 current = recoverFors(params, domain, work, compression, first, second, signature[n:layersOffset]);
+        bytes memory scratch;
+        unchecked {
+            scratch = HashScratch.alloc(COMPRESS_BASE + prefixLen + chains * n);
+        }
+        (uint256 first, uint256 second) = _messageDigest(scratch, randomizer, seed, root, message);
 
-        HashSig.WotsCode memory code = HashSig.WotsCode(n, params.digitBits, chains, params.targetSum, false);
+        uint256 tree;
+        uint256 leaf;
+        uint256 index;
+        // Bound: forsBits in {160, 240}, treeBits in {18, 23}, h0 in {5, 8}.
+        unchecked {
+            uint256 forsBits = _wholeBytes(_forsTrees() * FORS_HEIGHT);
+            uint256 treeFieldBits = _wholeBytes(treeBits);
+            tree = _bits(first, second, forsBits, treeFieldBits) & _mask(treeBits);
+            leaf = _bits(first, second, forsBits + treeFieldBits, _wholeBytes(h0)) & _mask(h0);
+            index = (tree << h0) | leaf;
+        }
+
+        // Seed is constant across every tweakable hash; write it once in each scratch region.
+        HashScratch.write(scratch, 0, Digest.unwrap(seed));
+        HashScratch.write(scratch, COMPRESS_BASE, Digest.unwrap(seed));
+
+        Digest current = _recoverFors(scratch, tree, leaf, first, sig);
+
         uint256 offset = layersOffset;
-        for (uint256 layer; layer < params.heights.length; ++layer) {
-            uint256 layerHeight = params.heights[layer];
-            leaf = index & mask(layerHeight);
-            index >>= layerHeight;
-            domain.addressBase = addressBase(params.addressLength, layer, index, leaf);
-            uint256 end = HashSig.begin(work, domain, encodeAddress(domain, WOTS_ENC, 0, 0));
-            HashSig.put(work, end, current);
-            HashSig.put(work, end + n, HashSig.read(signature, offset, COUNTER_LENGTH));
-            uint256 digest = HashSig.hash(work, end + n + COUNTER_LENGTH);
+        uint256 adrsShift;
+        unchecked {
+            adrsShift = (32 - adrsLen) << 3;
+        }
+        for (uint256 layer; layer < LAYERS;) {
+            uint256 layerHeight = _layerHeight(layer);
+            uint256 otsBase;
+            unchecked {
+                leaf = index & _mask(layerHeight);
+                index >>= layerHeight;
+                otsBase = _addressBase(layer, index, leaf);
+            }
 
-            end = HashSig.begin(compression, domain, encodeAddress(domain, WOTS_PK, 0, 0));
-            (bool valid, uint256 node) = HashSig.wotsLeaf(
-                code,
-                digest,
-                signature[offset + COUNTER_LENGTH:offset + wotsLength],
-                domain,
-                work,
-                compression,
-                end,
-                chainStep
+            HashScratch.write(scratch, n, Address.unwrap(_packAddress(otsBase, WOTS_ENC, 0, 0, adrsShift)));
+            HashScratch.write(scratch, prefixLen, Digest.unwrap(current));
+            // Bound: offset + COUNTER_LENGTH <= signatureLength; keccak stops at +4 so trailing bytes are ignored.
+            bytes32 digestWord;
+            unchecked {
+                HashScratch.write(scratch, prefixLen + n, HashSig.readWord(sig, offset));
+                digestWord = HashScratch.keccak(scratch, 0, prefixLen + n + COUNTER_LENGTH);
+            }
+
+            HashScratch.write(
+                scratch, COMPRESS_BASE + n, Address.unwrap(_packAddress(otsBase, WOTS_PK, 0, 0, adrsShift))
             );
+            bool valid;
+            Digest node;
+            unchecked {
+                (valid, node) = _wotsLeaf(
+                    sig,
+                    offset + COUNTER_LENGTH,
+                    digestWord,
+                    scratch,
+                    COMPRESS_BASE,
+                    prefixLen,
+                    otsBase,
+                    n,
+                    _digitBits(),
+                    chains,
+                    _targetSum(),
+                    false
+                );
+            }
             if (!valid) return false;
 
-            offset += wotsLength;
-            domain.addressBase = addressBase(params.addressLength, layer, index, 0);
-            domain.addressBase = encodeAddress(domain, TREE, 0, 0);
-            current = HashSig.foldPath(signature[offset:], domain, work, node, leaf, layerHeight, parentHash);
-            offset += layerHeight * n;
+            unchecked {
+                offset += wotsLength;
+                uint256 treeBase = _addressBase(layer, index, 0) | (TREE << (96 + adrsShift));
+                current = _foldPath(sig, offset, n, scratch, treeBase, node, leaf, layerHeight);
+                offset += layerHeight * n;
+                ++layer;
+            }
         }
-        return current == root;
+        return current.eqPrefix(root, n);
     }
 
-    function recoverFors(
-        Parameters memory params,
-        HashSig.Domain memory domain,
-        bytes memory work,
-        bytes memory compression,
-        uint256 first,
-        uint256 second,
-        bytes calldata signature
-    ) private pure returns (uint256) {
-        uint256 n = params.width;
-        uint256 end = HashSig.begin(compression, domain, encodeAddress(domain, FORS_ROOTS, 0, 0));
-        domain.addressBase = encodeAddress(domain, FORS_TREE, 0, 0);
-        for (uint256 opening; opening < params.forsTrees; ++opening) {
-            // The high bits select the tree, and remain part of each parent index.
-            uint256 index = (opening << FORS_HEIGHT) | bits(first, second, opening * FORS_HEIGHT, FORS_HEIGHT);
-            uint256 offset = opening * (1 + FORS_HEIGHT) * n;
-            uint256 payload = HashSig.begin(work, domain, encodeAddress(domain, 0, 0, index));
-            HashSig.put(work, payload, HashSig.read(signature, offset, n));
-            uint256 node = HashSig.prefix(HashSig.hash(work, payload + n), n);
-            uint256 root = HashSig.foldPath(signature[offset + n:], domain, work, node, index, FORS_HEIGHT, parentHash);
-            HashSig.put(compression, end, root);
-            end += n;
-        }
-        return HashSig.prefix(HashSig.hash(compression, end), n);
-    }
-
-    function messageDigest(
-        Parameters memory params,
-        bytes memory work,
-        uint256 randomizer,
-        uint256 seed,
-        uint256 root,
-        bytes calldata message
-    ) private pure returns (uint256, uint256) {
-        uint256 n = params.width;
-        HashSig.put(work, 0, randomizer);
-        HashSig.put(work, n, seed);
-        HashSig.put(work, 2 * n, root);
-        uint256 end = 3 * n;
-        if (params.framedMessage) {
-            // BE16(40) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
-            HashSig.put(work, end, 0x00286c65616e535048494e43533a6e31383a68352e352e31383a6b3136613130);
-            HashSig.put(work, end + 32, uint256(0x77313676333654333430) << 176);
-            HashSig.copy(work, end + 42, message);
-            return (HashSig.hash(work, end + 42 + message.length), 0);
-        }
-        HashSig.copy(work, end, message);
-        end += message.length;
-        HashSig.put(work, end, 0);
-        uint256 first = HashSig.hash(work, end + COUNTER_LENGTH);
-        HashSig.put(work, end, uint256(1) << 224);
-        return (first, HashSig.hash(work, end + COUNTER_LENGTH));
-    }
-
-    function addressBase(uint256 addressLength, uint256 layer, uint256 tree, uint256 keypair)
+    function encodeAddress(uint256 layer, uint256 tree, uint256 tag, uint256 keypair, uint256 word2, uint256 word3)
         internal
         pure
-        returns (uint256)
+        returns (Address)
     {
-        if (addressLength == 22) return (layer << 248) | (tree << 184) | (keypair << 144);
-        return (layer << 224) | (tree << 128) | (keypair << 64);
+        unchecked {
+            uint256 adrsShift = (32 - _addressLength()) << 3;
+            return _packAddress(_addressBase(layer, tree, keypair), tag, word2, word3, adrsShift);
+        }
     }
 
-    function encodeAddress(HashSig.Domain memory domain, uint256 tag, uint256 word2, uint256 word3)
-        internal
-        pure
-        returns (uint256)
-    {
-        uint256 suffix = (tag << 96) | (word2 << 32) | word3;
-        return domain.addressBase | (suffix << (8 * (32 - domain.addressLength)));
-    }
-
-    function chainStep(bytes memory work, HashSig.Domain memory domain, uint256 chain, uint256 step, uint256 value)
+    function _recoverFors(bytes memory scratch, uint256 tree, uint256 leaf, uint256 first, bytes calldata signature)
         private
         pure
-        returns (uint256)
+        returns (Digest)
     {
-        uint256 end = HashSig.begin(work, domain, encodeAddress(domain, WOTS_HASH, chain, step));
-        HashSig.put(work, end, value);
-        return HashSig.prefix(HashSig.hash(work, end + domain.width), domain.width);
+        uint256 n = _width();
+        uint256 adrsLen = _addressLength();
+        uint256 forsTrees = _forsTrees();
+        // Bound: forsTrees * FORS_HEIGHT <= 240 <= 256, so every 10-bit leaf index lies in `first`.
+        unchecked {
+            uint256 prefixLen = n + adrsLen;
+            uint256 adrsShift = (32 - adrsLen) << 3;
+            uint256 base = _addressBase(0, tree, leaf);
+            HashScratch.write(
+                scratch, COMPRESS_BASE + n, Address.unwrap(_packAddress(base, FORS_ROOTS, 0, 0, adrsShift))
+            );
+
+            uint256 forsTreeBase = base | (FORS_TREE << (96 + adrsShift));
+            uint256 openingStride = (1 + FORS_HEIGHT) * n;
+            uint256 rootCursor = COMPRESS_BASE + prefixLen;
+            uint256 sigOff = n;
+            uint256 forsBits = first;
+
+            for (uint256 opening; opening < forsTrees; ++opening) {
+                uint256 leafIdx = forsBits >> (256 - FORS_HEIGHT);
+                forsBits <<= FORS_HEIGHT;
+                // High bits select the FORS tree and remain part of each parent index while climbing.
+                uint256 index = (opening << FORS_HEIGHT) | leafIdx;
+
+                HashScratch.write(scratch, n, bytes32(forsTreeBase | (index << adrsShift)));
+                HashScratch.write(scratch, prefixLen, HashSig.readWord(signature, sigOff));
+                Digest node = Digest.wrap(HashScratch.keccak(scratch, 0, prefixLen + n));
+
+                Digest treeRoot = _foldPath(signature, sigOff + n, n, scratch, forsTreeBase, node, index, FORS_HEIGHT);
+                HashScratch.write(scratch, rootCursor, Digest.unwrap(treeRoot));
+                rootCursor += n;
+                sigOff += openingStride;
+            }
+            return Digest.wrap(HashScratch.keccak(scratch, COMPRESS_BASE, rootCursor - COMPRESS_BASE));
+        }
     }
 
-    function parentHash(
-        bytes memory work,
-        HashSig.Domain memory domain,
+    function _chainContext(uint256 otsBase, uint256 chain) internal pure override returns (uint256) {
+        // Bound: WOTS_HASH == 0, chain < 64. Hoisted outside the inner WOTS step loop.
+        unchecked {
+            uint256 adrsShift = (32 - _addressLength()) << 3;
+            return otsBase | (chain << (32 + adrsShift));
+        }
+    }
+
+    function _chainStep(bytes memory scratch, uint256, uint256 chainAddrBase, uint256 step, Digest value)
+        internal
+        pure
+        override
+        returns (Digest)
+    {
+        uint256 n = _width();
+        uint256 adrsLen = _addressLength();
+        // Bound: step < 15.
+        unchecked {
+            uint256 prefixLen = n + adrsLen;
+            uint256 adrsShift = (32 - adrsLen) << 3;
+            HashScratch.write(scratch, n, bytes32(chainAddrBase | (step << adrsShift)));
+            HashScratch.write(scratch, prefixLen, Digest.unwrap(value));
+            return Digest.wrap(HashScratch.keccak(scratch, 0, prefixLen + n));
+        }
+    }
+
+    function _parentHash(
+        bytes memory scratch,
+        uint256 treeBase,
         uint256 height,
         uint256 index,
-        uint256 left,
-        uint256 right
-    ) private pure returns (uint256) {
-        // The tree tag is already in the address base.
-        uint256 end = HashSig.begin(work, domain, encodeAddress(domain, 0, height, index));
-        HashSig.put(work, end, left);
-        HashSig.put(work, end + domain.width, right);
-        return HashSig.prefix(HashSig.hash(work, end + 2 * domain.width), domain.width);
+        Digest left,
+        Digest right
+    ) internal pure override returns (Digest) {
+        uint256 n = _width();
+        uint256 adrsLen = _addressLength();
+        // Bound: tree tag is already packed in treeBase; height <= 18, index < 2^18.
+        unchecked {
+            uint256 prefixLen = n + adrsLen;
+            uint256 adrsShift = (32 - adrsLen) << 3;
+            HashScratch.write(scratch, n, bytes32(treeBase | (height << (32 + adrsShift)) | (index << adrsShift)));
+            HashScratch.write(scratch, prefixLen, Digest.unwrap(left));
+            HashScratch.write(scratch, prefixLen + n, Digest.unwrap(right));
+            return Digest.wrap(HashScratch.keccak(scratch, 0, prefixLen + 2 * n));
+        }
     }
 
-    function wholeBytes(uint256 length) private pure returns (uint256) {
-        return ((length + 7) / 8) * 8;
+    function _packAddress(uint256 base, uint256 tag, uint256 word2, uint256 word3, uint256 adrsShift)
+        private
+        pure
+        returns (Address)
+    {
+        unchecked {
+            return Address.wrap(
+                bytes32(base | (tag << (96 + adrsShift)) | (word2 << (32 + adrsShift)) | (word3 << adrsShift))
+            );
+        }
     }
 
-    function mask(uint256 length) private pure returns (uint256) {
-        return (1 << length) - 1;
+    function _wholeBytes(uint256 bitLength) private pure returns (uint256) {
+        unchecked {
+            return ((bitLength + 7) >> 3) << 3;
+        }
     }
 
-    // Read an MSB-first field from the consecutive message digest blocks.
-    function bits(uint256 first, uint256 second, uint256 offset, uint256 length) private pure returns (uint256) {
-        uint256 end = offset + length;
-        uint256 value;
-        if (end <= 256) value = first >> (256 - end);
-        else if (offset >= 256) value = second >> (512 - end);
-        else value = (first << (end - 256)) | (second >> (512 - end));
-        return value & mask(length);
+    function _mask(uint256 bitLength) private pure returns (uint256) {
+        unchecked {
+            return (1 << bitLength) - 1;
+        }
+    }
+
+    // Read an MSB-first field from two consecutive 256-bit message digest blocks.
+    function _bits(uint256 first, uint256 second, uint256 offset, uint256 length) private pure returns (uint256) {
+        unchecked {
+            uint256 end = offset + length;
+            uint256 value;
+            if (end <= 256) value = first >> (256 - end);
+            else if (offset >= 256) value = second >> (512 - end);
+            else value = (first << (end - 256)) | (second >> (512 - end));
+            return value & _mask(length);
+        }
     }
 }
 
-contract LeanSphincsV1 {
-    function verify(bytes calldata key, bytes calldata message, bytes calldata signature) external pure returns (bool) {
-        LeanSphincs.Parameters memory params =
-            LeanSphincs.Parameters(16, 32, 32, 24, 2, 128, [uint256(8), 8, 10], false);
-        return LeanSphincs.verify(params, key, message, signature);
+/// @title LeanSphincsV1
+/// @notice EIP-8141 leanSPHINCS verifier (n=16, 32-byte ADRS, layers [8,8,10], FORS 24x10, WOTS+C w=2 v=64 T=128).
+contract LeanSphincsV1 is LeanSphincs {
+    function _width() internal pure override returns (uint256) {
+        return 16;
+    }
+
+    function _messageLength() internal pure override returns (uint256) {
+        return 32;
+    }
+
+    function _addressLength() internal pure override returns (uint256) {
+        return 32;
+    }
+
+    function _forsTrees() internal pure override returns (uint256) {
+        return 24;
+    }
+
+    function _digitBits() internal pure override returns (uint256) {
+        return 2;
+    }
+
+    function _targetSum() internal pure override returns (uint256) {
+        return 128;
+    }
+
+    function _layerHeight(uint256 layer) internal pure override returns (uint256) {
+        return layer == 2 ? 10 : 8;
+    }
+
+    function _addressBase(uint256 layer, uint256 tree, uint256 keypair) internal pure override returns (uint256) {
+        unchecked {
+            return (layer << 224) | (tree << 128) | (keypair << 64);
+        }
+    }
+
+    // Unframed 2-call MGF1 message digest: Keccak256(R(16) || seed(16) || root(16) || message(32) || BE32(i)).
+    function _messageDigest(bytes memory scratch, Digest randomizer, Digest seed, Digest root, bytes calldata message)
+        internal
+        pure
+        override
+        returns (uint256 first, uint256 second)
+    {
+        HashScratch.write(scratch, 0, Digest.unwrap(randomizer));
+        HashScratch.write(scratch, 16, Digest.unwrap(seed));
+        HashScratch.write(scratch, 32, Digest.unwrap(root));
+        HashScratch.write(scratch, 48, bytes32(message[0:32]));
+        HashScratch.write(scratch, 80, bytes32(0));
+        first = uint256(HashScratch.keccak(scratch, 0, 84));
+        HashScratch.write(scratch, 80, bytes32(uint256(1) << 224));
+        second = uint256(HashScratch.keccak(scratch, 0, 84));
     }
 }
 
-contract LeanSphincsV2 {
-    function verify(bytes calldata key, bytes calldata message, bytes calldata signature) external pure returns (bool) {
-        LeanSphincs.Parameters memory params = LeanSphincs.Parameters(18, 36, 22, 16, 4, 340, [uint256(5), 5, 18], true);
-        return LeanSphincs.verify(params, key, message, signature);
+/// @title LeanSphincsV2
+/// @notice Newer 143-bit leanSPHINCS verifier (n=18, 22-byte ADRSc, layers [5,5,18], FORS 16x10, WOTS+C w=4 v=36 T=340).
+contract LeanSphincsV2 is LeanSphincs {
+    function _width() internal pure override returns (uint256) {
+        return 18;
+    }
+
+    function _messageLength() internal pure override returns (uint256) {
+        return 36;
+    }
+
+    function _addressLength() internal pure override returns (uint256) {
+        return 22;
+    }
+
+    function _forsTrees() internal pure override returns (uint256) {
+        return 16;
+    }
+
+    function _digitBits() internal pure override returns (uint256) {
+        return 4;
+    }
+
+    function _targetSum() internal pure override returns (uint256) {
+        return 340;
+    }
+
+    function _layerHeight(uint256 layer) internal pure override returns (uint256) {
+        return layer == 2 ? 18 : 5;
+    }
+
+    function _addressBase(uint256 layer, uint256 tree, uint256 keypair) internal pure override returns (uint256) {
+        unchecked {
+            return (layer << 248) | (tree << 184) | (keypair << 144);
+        }
+    }
+
+    // Framed 1-call message digest: Keccak256(R(18) || P(18) || root(18) || FRAME(42) || message(36)).
+    function _messageDigest(bytes memory scratch, Digest randomizer, Digest seed, Digest root, bytes calldata message)
+        internal
+        pure
+        override
+        returns (uint256 first, uint256 second)
+    {
+        HashScratch.write(scratch, 0, Digest.unwrap(randomizer));
+        HashScratch.write(scratch, 18, Digest.unwrap(seed));
+        HashScratch.write(scratch, 36, Digest.unwrap(root));
+        // 0x00 || 0x28 || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340" (42 bytes).
+        HashScratch.write(
+            scratch, 54, bytes32(uint256(0x00286c65616e535048494e43533a6e31383a68352e352e31383a6b3136613130))
+        );
+        HashScratch.write(scratch, 86, bytes32(uint256(0x77313676333654333430) << 176));
+        HashScratch.write(scratch, 96, bytes32(message[0:32]));
+        HashScratch.write(scratch, 128, bytes32(bytes4(message[32:36])));
+        first = uint256(HashScratch.keccak(scratch, 0, 132));
+        second = 0;
     }
 }

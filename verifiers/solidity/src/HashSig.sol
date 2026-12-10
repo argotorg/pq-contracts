@@ -5,14 +5,13 @@ pragma solidity ^0.8.24;
 ///         are overwritten by subsequent scratch writes and ignored before final equality checks.
 type Digest is bytes32;
 
-/// @notice Left-aligned tweak/address word. The top `addressLength` bytes hold the address.
+/// @notice Left-aligned tweak or address word. The top `addressLength` bytes hold the address.
 type Address is bytes32;
 
 /// @notice Single reused scratch buffer for hash preimages.
 /// @dev Allocated once via `new bytes(capacity + 32)` so Solidity's free-memory pointer stays intact
-///      and 32-byte word writes at the tail never overrun the allocation. Inline assembly is limited
-///      to word writes and subrange hashing because Solidity 0.8.33 cannot slice `bytes memory` or
-///      write multi-byte words into it.
+///      and 32-byte word writes at the tail never overrun the allocation. Inline assembly is isolated
+///      here because Solidity 0.8.33 cannot slice `bytes memory` or write multi-byte words into it.
 library HashScratch {
     /// @dev Reserve 32 trailing slack bytes so a 32-byte MSTORE at the last field stays in bounds.
     function alloc(uint256 capacity) internal pure returns (bytes memory) {
@@ -56,8 +55,27 @@ library DigestLib {
 
 using DigestLib for Digest global;
 
-/// @notice Shared WOTS+C and Merkle path verification primitives over a reused scratch buffer.
-library HashSigCore {
+/// @notice Pure digit extraction and SWAR target-sum helpers shared across all signature schemes.
+library HashSig {
+    /// @notice Read a left-aligned 32-byte window at `offset` using a pure calldata slice.
+    function readWord(bytes calldata source, uint256 offset) internal pure returns (bytes32) {
+        return bytes32(source[offset:]);
+    }
+
+    /// @notice Extract one Winternitz digit from a left-aligned digest word.
+    function digit(bytes32 digestWord, uint256 digitBits, bool leastFirst, uint256 chain)
+        internal
+        pure
+        returns (uint256)
+    {
+        // Bound: digitBits in {2, 4}, chain * digitBits < 256.
+        unchecked {
+            uint256 bit = chain * digitBits;
+            uint256 shift = leastFirst ? 248 - ((bit >> 3) << 3) + (bit & 7) : 256 - bit - digitBits;
+            return (uint256(digestWord) >> shift) & ((1 << digitBits) - 1);
+        }
+    }
+
     /// @notice Sum all 64 2-bit digits of the top 16 bytes of `digestWord` via SWAR.
     /// @dev Order-independent across bytes and 2-bit lanes, so it serves both LSB-first (leanXMSS)
     ///      and MSB-first (EIP-8141 leanSPHINCS) codewords.
@@ -83,12 +101,40 @@ library HashSigCore {
             return ((s * 0x000100010001000100010001000100010001) >> 128) & 0xffff;
         }
     }
+}
 
-    /// @notice Check the WOTS+C target sum, complete every chain into `scratch` at `leafOffset + prefixLength`,
-    ///         and compress the endpoints into the one-time public key digest.
-    /// @dev Caller must have already written `seed || leafAddress` into `scratch[leafOffset .. leafOffset + prefixLength)`.
-    function wotsLeaf(
-        bytes calldata chainValues,
+/// @notice Shared WOTS+C and Merkle path verification base specialized statically via virtual hooks.
+/// @dev Using `internal pure virtual` overrides instead of internal function pointers resolves every
+///      hash callback statically at compile time and avoids a solc 0.8.33 Yul optimizer quirk where
+///      CSE can freeze a single-target internal dispatch switch inside hot loops.
+abstract contract HashSigVerifier {
+    /// @notice Compute the per-chain invariant context (hoisted outside the inner step loop).
+    function _chainContext(uint256 addrBase, uint256 chain) internal pure virtual returns (uint256);
+
+    /// @notice Advance one WOTS+C chain by a single tweakable hash step.
+    function _chainStep(bytes memory scratch, uint256 addrBase, uint256 chainCtx, uint256 step, Digest value)
+        internal
+        pure
+        virtual
+        returns (Digest);
+
+    /// @notice Hash two child digests at `(height, index)` into their parent digest.
+    function _parentHash(
+        bytes memory scratch,
+        uint256 addrBase,
+        uint256 height,
+        uint256 index,
+        Digest left,
+        Digest right
+    ) internal pure virtual returns (Digest);
+
+    /// @notice Check the WOTS+C target sum, complete every chain from `source[startOffset..]` into
+    ///         `scratch[leafOffset + prefixLength..]`, and compress the endpoints into the one-time public key digest.
+    /// @dev Caller must have written `seed || leafAddress` into `scratch[leafOffset .. leafOffset + prefixLength)`
+    ///      and verified `startOffset + chains * width <= source.length`.
+    function _wotsLeaf(
+        bytes calldata source,
+        uint256 startOffset,
         bytes32 digestWord,
         bytes memory scratch,
         uint256 leafOffset,
@@ -96,32 +142,46 @@ library HashSigCore {
         uint256 addrBase,
         uint256 width,
         uint256 digitBits,
+        uint256 chains,
         uint256 targetSum,
-        bool leastFirst,
-        function(bytes memory, uint256, uint256, uint256, Digest) internal pure returns (Digest) stepHash
+        bool leastFirst
     ) internal pure returns (bool, Digest) {
-        uint256 sum = digitBits == 2 ? digitSum2(digestWord) : digitSum4(digestWord);
+        uint256 sum;
+        if (digitBits == 2 && chains == 64) {
+            sum = HashSig.digitSum2(digestWord);
+        } else if (digitBits == 4 && chains == 36) {
+            sum = HashSig.digitSum4(digestWord);
+        } else {
+            // Bound: chains <= 64, digit < 16, so sum <= 960.
+            unchecked {
+                for (uint256 i; i < chains; ++i) {
+                    sum += HashSig.digit(digestWord, digitBits, leastFirst, i);
+                }
+            }
+        }
         if (sum != targetSum) return (false, Digest.wrap(bytes32(0)));
 
-        // Bound: width in {16, 18}, digitBits in {2, 4}, chainCount in {36, 64}, lastStep in {3, 15}.
-        // Caller verified chainValues.length == chainCount * width and scratch capacity >= leafOffset + prefixLength + chainCount * width.
+        // Bound: width in {16, 18}, digitBits in {2, 4}, chains <= 64, lastStep in {3, 15}.
+        // Caller verified startOffset + chains * width <= source.length and scratch capacity >= leafOffset + prefixLength + chains * width.
         unchecked {
             uint256 leafCursor = leafOffset + prefixLength;
             uint256 lastStep = (1 << digitBits) - 1;
-            uint256 off;
+            uint256 off = startOffset;
             if (leastFirst) {
-                // LSB-first 2-bit digits across `width` bytes (4 chains per byte).
+                // LSB-first 2-bit digits across `chains / 4` bytes (4 chains per byte; used by leanXMSS).
                 uint256 digestShift = uint256(digestWord);
                 uint256 chain;
-                for (uint256 byteIdx; byteIdx < width; ++byteIdx) {
+                uint256 byteCount = chains >> 2;
+                for (uint256 byteIdx; byteIdx < byteCount; ++byteIdx) {
                     uint256 b = digestShift >> 248;
                     digestShift <<= 8;
                     for (uint256 lane; lane < 4; ++lane) {
-                        Digest value = Digest.wrap(bytes32(chainValues[off:]));
+                        Digest value = Digest.wrap(HashSig.readWord(source, off));
                         uint256 d = b & 3;
                         b >>= 2;
+                        uint256 chainCtx = _chainContext(addrBase, chain);
                         for (uint256 step = d; step < lastStep; ++step) {
-                            value = stepHash(scratch, addrBase, chain, step, value);
+                            value = _chainStep(scratch, addrBase, chainCtx, step, value);
                         }
                         HashScratch.write(scratch, leafCursor, Digest.unwrap(value));
                         leafCursor += width;
@@ -130,16 +190,16 @@ library HashSigCore {
                     }
                 }
             } else {
-                // MSB-first `digitBits`-bit digits from top `8 * width` bits of `digestWord`.
-                uint256 chainCount = (width << 3) / digitBits;
+                // MSB-first `digitBits`-bit digits from the top `chains * digitBits` bits of `digestWord`.
                 uint256 topShift = 256 - digitBits;
                 uint256 digestShift = uint256(digestWord);
-                for (uint256 chain; chain < chainCount; ++chain) {
-                    Digest value = Digest.wrap(bytes32(chainValues[off:]));
+                for (uint256 chain; chain < chains; ++chain) {
+                    Digest value = Digest.wrap(HashSig.readWord(source, off));
                     uint256 d = digestShift >> topShift;
                     digestShift <<= digitBits;
+                    uint256 chainCtx = _chainContext(addrBase, chain);
                     for (uint256 step = d; step < lastStep; ++step) {
-                        value = stepHash(scratch, addrBase, chain, step, value);
+                        value = _chainStep(scratch, addrBase, chainCtx, step, value);
                     }
                     HashScratch.write(scratch, leafCursor, Digest.unwrap(value));
                     leafCursor += width;
@@ -150,142 +210,30 @@ library HashSigCore {
         }
     }
 
-    /// @notice Fold a bottom-up Merkle authentication path of `height` siblings.
-    /// @dev Caller verified `siblings.length >= height * width`.
-    function foldPath(
-        bytes calldata siblings,
+    /// @notice Fold a bottom-up Merkle authentication path of `height` siblings from `source[startOffset..]`.
+    /// @dev Caller verified `startOffset + height * width <= source.length`.
+    function _foldPath(
+        bytes calldata source,
+        uint256 startOffset,
         uint256 width,
         bytes memory scratch,
         uint256 addrBase,
         Digest node,
         uint256 index,
-        uint256 height,
-        function(bytes memory, uint256, uint256, uint256, Digest, Digest) internal pure returns (Digest) nodeHash
+        uint256 height
     ) internal pure returns (Digest) {
-        // Bound: level < height <= 32, off reaches (height - 1) * width < siblings.length.
+        // Bound: level < height <= 32, off reaches startOffset + (height - 1) * width < source.length.
         unchecked {
-            uint256 off;
+            uint256 off = startOffset;
             for (uint256 level; level < height; ++level) {
-                Digest sibling = Digest.wrap(bytes32(siblings[off:]));
+                Digest sibling = Digest.wrap(HashSig.readWord(source, off));
                 bool rightChild = (index & 1) != 0;
                 index >>= 1;
                 (Digest left, Digest right) = rightChild ? (sibling, node) : (node, sibling);
-                node = nodeHash(scratch, addrBase, level + 1, index, left, right);
+                node = _parentHash(scratch, addrBase, level + 1, index, left, right);
                 off += width;
             }
             return node;
         }
-    }
-}
-
-library HashSig {
-    struct WotsCode {
-        uint256 width;
-        uint256 bits;
-        uint256 chains;
-        uint256 targetSum;
-        bool leastFirst;
-    }
-
-    struct Domain {
-        uint256 seed;
-        uint256 addressBase;
-        uint256 width;
-        uint256 addressLength;
-    }
-
-    // Wire values are left-aligned. Clear bytes beyond the selected prefix,
-    // even if the underlying calldata load reached into the next field.
-    function prefix(uint256 value, uint256 width) internal pure returns (uint256) {
-        uint256 shift = 8 * (32 - width);
-        return (value >> shift) << shift;
-    }
-
-    function read(bytes calldata input, uint256 offset, uint256 width) internal pure returns (uint256 word) {
-        assembly ("memory-safe") {
-            word := calldataload(add(input.offset, offset))
-        }
-        return prefix(word, width);
-    }
-
-    // Each caller reserves one extra word so short appends can use MSTORE.
-    function put(bytes memory buffer, uint256 offset, uint256 value) internal pure {
-        assembly ("memory-safe") {
-            mstore(add(add(buffer, 32), offset), value)
-        }
-    }
-
-    function copy(bytes memory buffer, uint256 offset, bytes calldata input) internal pure {
-        assembly ("memory-safe") {
-            calldatacopy(add(add(buffer, 32), offset), input.offset, input.length)
-        }
-    }
-
-    function hash(bytes memory buffer, uint256 length) internal pure returns (uint256 result) {
-        assembly ("memory-safe") {
-            result := keccak256(add(buffer, 32), length)
-        }
-    }
-
-    function begin(bytes memory buffer, Domain memory domain, uint256 addressWord) internal pure returns (uint256) {
-        put(buffer, 0, domain.seed);
-        put(buffer, domain.width, addressWord);
-        return domain.width + domain.addressLength;
-    }
-
-    function digit(WotsCode memory code, uint256 digest, uint256 chain) internal pure returns (uint256) {
-        uint256 bit = chain * code.bits;
-        uint256 shift = code.leastFirst ? 248 - (bit / 8) * 8 + bit % 8 : 256 - bit - code.bits;
-        return (digest >> shift) & ((1 << code.bits) - 1);
-    }
-
-    function wotsLeaf(
-        WotsCode memory code,
-        uint256 digest,
-        bytes calldata chains,
-        Domain memory domain,
-        bytes memory work,
-        bytes memory compression,
-        uint256 end,
-        function(bytes memory, Domain memory, uint256, uint256, uint256) internal pure returns (uint256) stepHash
-    ) internal pure returns (bool, uint256) {
-        uint256 sum;
-        for (uint256 chain; chain < code.chains; ++chain) {
-            sum += digit(code, digest, chain);
-        }
-        if (sum != code.targetSum) return (false, 0);
-
-        uint256 last = (1 << code.bits) - 1;
-        for (uint256 chain; chain < code.chains; ++chain) {
-            uint256 value = read(chains, chain * code.width, code.width);
-            for (uint256 step = digit(code, digest, chain); step < last; ++step) {
-                value = stepHash(work, domain, chain, step, value);
-            }
-            put(compression, end, value);
-            end += code.width;
-        }
-        return (true, prefix(hash(compression, end), code.width));
-    }
-
-    function foldPath(
-        bytes calldata siblings,
-        Domain memory domain,
-        bytes memory work,
-        uint256 node,
-        uint256 index,
-        uint256 height,
-        function(bytes memory, Domain memory, uint256, uint256, uint256, uint256)
-            internal
-            pure returns (uint256) nodeHash
-    ) internal pure returns (uint256) {
-        for (uint256 level; level < height; ++level) {
-            uint256 sibling = read(siblings, level * domain.width, domain.width);
-            bool rightChild = (index & 1) != 0;
-            index >>= 1;
-            node = rightChild
-                ? nodeHash(work, domain, level + 1, index, sibling, node)
-                : nodeHash(work, domain, level + 1, index, node, sibling);
-        }
-        return node;
     }
 }
