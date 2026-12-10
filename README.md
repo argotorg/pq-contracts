@@ -13,8 +13,11 @@ Runtime bytes / gas, measured on fevm. Gas is the account's VERIFY frame, the mi
 | Hand-written geas | 48 / 2,293 | 26 / 135,220 | none exists |
 | Fe | 49 / 2,298 | 40 / 135,492 | 737 / 5,277 |
 | Core Solidity (Sonatina) | 63 / 2,337 | 46 / 135,507 | 1,244 / 7,399 |
-| Classic Solidity (via IR, optimized) | 74 / 2,344 | 40 / 135,264 | 958 / 5,252 |
+| Classic Solidity (via IR, optimized) | 74 / 2,344 | 40 / 135,264 | 967 / 5,270 |
+| Classic Solidity (SSA-CFG, optimized) | 63 / 2,331 | 37 / 135,260 | 913 / 5,255 |
 | Core Solidity (Yul) | 116 / 2,457 | 83 / 135,594 | 1,268 / 7,728 |
+
+The SSA-CFG row is the classic Solidity source built with `--via-ssa-cfg` in place of `--via-ir`.
 
 ## Building
 
