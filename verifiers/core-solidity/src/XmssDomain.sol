@@ -83,44 +83,41 @@ impl XmssHash<Xmss> {
         return scratch.leafBuf + 32;
     }
 
-    function prepareChain(p: Proxy<Xmss>, scratch: Scratch, otsBase: word, chain: word) returns (word) {
+    function prepareChain(p: Proxy<Xmss>, shortBuf: word, otsBase: word, chain: word) returns (word) {
         // LE128(chain), with the chain index below 64.
         return shl(248, chain);
     }
 
-    function stepChain(p: Proxy<Xmss>, scratch: Scratch, chainState: word, step: word, value: word) returns (word) {
-        let buf: word = scratch.shortBuf;
+    function stepChain(p: Proxy<Xmss>, shortBuf: word, chainState: word, step: word, value: word) returns (word) {
         // Byte 23 is address byte 7: tag (1) | (step << 5). Bytes 16..22 and 24..31 stay intact.
-        mstore8(buf + 23, 1 | shl(5, step));
-        mstore(buf + 32, value);
-        mstore(buf + 48, chainState);
-        return keccak256(buf, 64);
+        mstore8(shortBuf + 23, 1 | shl(5, step));
+        mstore(shortBuf + 32, value);
+        mstore(shortBuf + 48, chainState);
+        return keccak256(shortBuf, 64);
     }
 
     function parentHash(
         p: Proxy<Xmss>,
-        scratch: Scratch,
+        shortBuf: word,
         treeBase: word,
         height: word,
         index: word,
         left: word,
         right: word
     ) returns (word) {
-        let buf: word = scratch.shortBuf;
-        mstore(buf + 16, xmssNodeAddress(height, index));
-        mstore(buf + 32, left);
-        mstore(buf + 48, right);
-        return keccak256(buf, 64);
+        mstore(shortBuf + 16, xmssNodeAddress(height, index));
+        mstore(shortBuf + 32, left);
+        mstore(shortBuf + 48, right);
+        return keccak256(shortBuf, 64);
     }
 
-    function messageHash(p: Proxy<Xmss>, scratch: Scratch, leafLeTop: word, message: word, randomizer: word)
+    function messageHash(p: Proxy<Xmss>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
     returns (word)
     {
-        let buf: word = scratch.shortBuf;
-        mstore(buf + 16, leafLeTop | shl(192, 12));
-        mstore(buf + 32, mload(message));
-        mstore(buf + 64, randomizer);
-        return keccak256(buf, 80);
+        mstore(shortBuf + 16, leafLeTop | shl(192, 12));
+        mstore(shortBuf + 32, mload(message));
+        mstore(shortBuf + 64, randomizer);
+        return keccak256(shortBuf, 80);
     }
 }
 
@@ -172,14 +169,16 @@ function verifyXmss<s>(
         case .Just(req) {
             let scratch: Scratch = allocateScratch(p, req.key.seed);
             let digest: word = XmssHash.messageHash(
-                p, scratch, req.signature.leafLeTop, req.message, req.signature.randomizer
+                p, scratch.shortBuf, req.signature.leafLeTop, req.message, req.signature.randomizer
             );
             match (recoverWotsLeaf(p, scratch, req.signature.leafLeTop, digest, req.signature.wots)) {
                 case .Nothing {
                     return false;
                 }
                 case .Just(leaf) {
-                    let computed: word = foldMerklePath(p, scratch, 0, req.signature.path, leaf, req.signature.leafIndex);
+                    let computed: word = foldMerklePath(
+                        p, scratch.shortBuf, 0, req.signature.path, leaf, req.signature.leafIndex
+                    );
                     return digestsEqual(p, computed, req.key.root);
                 }
             }

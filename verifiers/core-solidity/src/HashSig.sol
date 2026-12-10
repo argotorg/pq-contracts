@@ -105,11 +105,11 @@ trait SchemeParams<s> {
 
 trait XmssHash<s> where s: SchemeParams {
     function prepareWots(p: Proxy<s>, scratch: Scratch, otsBase: word) returns (word);
-    function prepareChain(p: Proxy<s>, scratch: Scratch, otsBase: word, chain: word) returns (word);
-    function stepChain(p: Proxy<s>, scratch: Scratch, chainState: word, step: word, value: word) returns (word);
-    function parentHash(p: Proxy<s>, scratch: Scratch, treeBase: word, height: word, index: word, left: word, right: word)
+    function prepareChain(p: Proxy<s>, shortBuf: word, otsBase: word, chain: word) returns (word);
+    function stepChain(p: Proxy<s>, shortBuf: word, chainState: word, step: word, value: word) returns (word);
+    function parentHash(p: Proxy<s>, shortBuf: word, treeBase: word, height: word, index: word, left: word, right: word)
     returns (word);
-    function messageHash(p: Proxy<s>, scratch: Scratch, leafLeTop: word, message: word, randomizer: word)
+    function messageHash(p: Proxy<s>, shortBuf: word, leafLeTop: word, message: word, randomizer: word)
     returns (word);
 }
 
@@ -234,6 +234,7 @@ function recoverWotsLeaf<s>(
     wots: WotsOpening
 ) returns (Maybe<word>) where s: SchemeParams, s: XmssHash {
     let width: word = SchemeParams.digestWidth(p);
+    let addrLen: word = SchemeParams.addressLength(p);
     let bits: word = SchemeParams.digitBits(p);
     let chains: word = chainsCount(p);
     let last: word = chainLast(p);
@@ -243,6 +244,7 @@ function recoverWotsLeaf<s>(
         return .Nothing;
     }
 
+    let shortBuf: word = scratch.shortBuf;
     let cursor: word = XmssHash.prepareWots(p, scratch, otsBase);
     let rem: word = normalizeDigits(p, digest);
     let sigPtr: word = wots.chains;
@@ -252,10 +254,13 @@ function recoverWotsLeaf<s>(
         let step: word = shr(256 - bits, rem);
         rem = shl(bits, rem);
         if (step < last) {
-            let chainState: word = XmssHash.prepareChain(p, scratch, otsBase, chain);
-            while (step < last) {
-                value = XmssHash.stepChain(p, scratch, chainState, step, value);
+            let chainState: word = XmssHash.prepareChain(p, shortBuf, otsBase, chain);
+            for (; true;) {
+                value = XmssHash.stepChain(p, shortBuf, chainState, step, value);
                 step = step + 1;
+                if (step == last) {
+                    break;
+                }
             }
         }
         mstore(cursor, value);
@@ -263,12 +268,12 @@ function recoverWotsLeaf<s>(
         sigPtr = sigPtr + width;
         chain = chain + 1;
     }
-    return .Just(keccak256(scratch.leafBuf, cursor - scratch.leafBuf));
+    return .Just(keccak256(scratch.leafBuf, width + addrLen + chains * width));
 }
 
 function foldMerklePath<s>(
     p: Proxy<s>,
-    scratch: Scratch,
+    shortBuf: word,
     treeBase: word,
     path: MerklePath,
     leaf: word,
@@ -278,19 +283,21 @@ function foldMerklePath<s>(
     let node: word = leaf;
     let index: word = leafIndex;
     let sibPtr: word = path.siblings;
+    let limit: word = path.height + 1;
     let level: word = 1;
-    while (level <= path.height) {
+    while (level < limit) {
         let sibling: word = mload(sibPtr);
-        let side: ChildSide = childSide(index);
-        index = shr(1, index);
-        match (side) {
-            case .Left {
-                node = XmssHash.parentHash(p, scratch, treeBase, level, index, node, sibling);
-            }
-            case .Right {
-                node = XmssHash.parentHash(p, scratch, treeBase, level, index, sibling, node);
+        let left: word = node;
+        let right: word = sibling;
+        match (index & 1) {
+            case 0 {}
+            default {
+                left = sibling;
+                right = node;
             }
         }
+        index = shr(1, index);
+        node = XmssHash.parentHash(p, shortBuf, treeBase, level, index, left, right);
         sibPtr = sibPtr + width;
         level = level + 1;
     }
