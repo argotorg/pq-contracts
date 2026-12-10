@@ -10,7 +10,7 @@ Runtime bytes / gas, measured on fevm. Gas is the account's VERIFY frame, the mi
 
 | Build | Account | Migrator | Paymaster |
 | --- | ---: | ---: | ---: |
-| Hand-written geas | 48 / 2,293 | | |
+| Hand-written geas | 48 / 2,293 | 26 / 135,220 | none exists |
 | Fe | 49 / 2,298 | 40 / 135,492 | 737 / 5,277 |
 | Core Solidity (Sonatina) | 63 / 2,337 | 46 / 135,507 | 1,244 / 7,399 |
 | Classic Solidity (via IR, optimized) | 74 / 2,344 | 40 / 135,264 | 958 / 5,252 |
