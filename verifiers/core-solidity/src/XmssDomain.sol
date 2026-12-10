@@ -91,7 +91,7 @@ impl TweakHash<Xmss> {
         return 0;
     }
 
-    function hashForsLeaf(p: Proxy<Xmss>, shortBuf: word, treeBase: word, index: word, secret: word) returns (word) {
+    function hashForsLeaf(p: Proxy<Xmss>, shortBuf: word, treeState: word, index: word, secret: word) returns (word) {
         return 0;
     }
 
@@ -119,10 +119,14 @@ impl TweakHash<Xmss> {
         return keccak256(shortBuf, 64);
     }
 
+    function prepareTree(p: Proxy<Xmss>, shortBuf: word, treeBase: word) returns (word) {
+        return 0;
+    }
+
     function parentHash(
         p: Proxy<Xmss>,
         shortBuf: word,
-        treeBase: word,
+        treeState: word,
         height: word,
         index: word,
         left: word,

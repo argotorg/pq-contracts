@@ -102,10 +102,11 @@ impl TweakHash<Eip8141> {
         return keccak256(shortBuf, 68);
     }
 
-    function hashForsLeaf(p: Proxy<Eip8141>, shortBuf: word, treeBase: word, index: word, secret: word)
+    function hashForsLeaf(p: Proxy<Eip8141>, shortBuf: word, treeState: word, index: word, secret: word)
     returns (word)
     {
-        mstore(shortBuf + 16, treeBase | index);
+        // treeState points to shortBuf + 40 (word2 || word3); write height = 0 and BE32(index).
+        mstore(treeState, shl(192, index));
         mstore(shortBuf + 48, secret);
         return keccak256(shortBuf, 64);
     }
@@ -137,16 +138,23 @@ impl TweakHash<Eip8141> {
         return keccak256(shortBuf, 64);
     }
 
+    function prepareTree(p: Proxy<Eip8141>, shortBuf: word, treeBase: word) returns (word) {
+        // Seed ADRS[0..24] once at shortBuf[16..40]; return pointer to height || index at +40.
+        mstore(shortBuf + 16, treeBase);
+        return shortBuf + 40;
+    }
+
     function parentHash(
         p: Proxy<Eip8141>,
         shortBuf: word,
-        treeBase: word,
+        treeState: word,
         height: word,
         index: word,
         left: word,
         right: word
     ) returns (word) {
-        mstore(shortBuf + 16, treeBase | shl(32, height) | index);
+        // treeState points to shortBuf + 40 (word2 || word3); bytes 16..39 stay intact.
+        mstore(treeState, shl(224, height) | shl(192, index));
         mstore(shortBuf + 48, left);
         mstore(shortBuf + 64, right);
         return keccak256(shortBuf, 80);
@@ -240,10 +248,11 @@ impl TweakHash<NewDesign> {
         return keccak256(shortBuf, 62);
     }
 
-    function hashForsLeaf(p: Proxy<NewDesign>, shortBuf: word, treeBase: word, index: word, secret: word)
+    function hashForsLeaf(p: Proxy<NewDesign>, shortBuf: word, treeState: word, index: word, secret: word)
     returns (word)
     {
-        mstore(shortBuf + 18, treeBase | shl(80, index));
+        // treeState points to shortBuf + 32 (word2 || word3); write height = 0 and BE32(index).
+        mstore(treeState, shl(192, index));
         mstore(shortBuf + 40, secret);
         return keccak256(shortBuf, 58);
     }
@@ -275,16 +284,23 @@ impl TweakHash<NewDesign> {
         return keccak256(shortBuf, 58);
     }
 
+    function prepareTree(p: Proxy<NewDesign>, shortBuf: word, treeBase: word) returns (word) {
+        // Seed ADRSc[0..14] once at shortBuf[18..32]; return pointer to height || index at +32.
+        mstore(shortBuf + 18, treeBase);
+        return shortBuf + 32;
+    }
+
     function parentHash(
         p: Proxy<NewDesign>,
         shortBuf: word,
-        treeBase: word,
+        treeState: word,
         height: word,
         index: word,
         left: word,
         right: word
     ) returns (word) {
-        mstore(shortBuf + 18, treeBase | shl(112, height) | shl(80, index));
+        // treeState points to shortBuf + 32 (word2 || word3); bytes 18..31 stay intact.
+        mstore(treeState, shl(224, height) | shl(192, index));
         mstore(shortBuf + 40, left);
         mstore(shortBuf + 58, right);
         return keccak256(shortBuf, 76);

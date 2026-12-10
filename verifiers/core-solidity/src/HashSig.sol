@@ -93,7 +93,6 @@ struct ForsOpening {
 }
 
 struct XmssSignature {
-    leafIndex: word;
     leafLeTop: word;
     randomizer: word;
     layer: LayerOpening;
@@ -142,15 +141,16 @@ trait TweakHash<s> where s: SchemeParams {
     ) returns (MessageDigest);
     function hashWotsEncoding(p: Proxy<s>, shortBuf: word, otsBase: word, current: word, counterWord: word)
     returns (word);
-    function hashForsLeaf(p: Proxy<s>, shortBuf: word, treeBase: word, index: word, secret: word) returns (word);
+    function hashForsLeaf(p: Proxy<s>, shortBuf: word, treeState: word, index: word, secret: word) returns (word);
     function prepareForsRoots(p: Proxy<s>, scratch: Scratch, layer: word, tree: word, leaf: word) returns (word);
     function prepareWots(p: Proxy<s>, scratch: Scratch, otsBase: word) returns (word);
     function prepareChain(p: Proxy<s>, shortBuf: word, chain: word) returns (word);
     function stepChain(p: Proxy<s>, shortBuf: word, chainState: word, step: word, value: word) returns (word);
+    function prepareTree(p: Proxy<s>, shortBuf: word, treeBase: word) returns (word);
     function parentHash(
         p: Proxy<s>,
         shortBuf: word,
-        treeBase: word,
+        treeState: word,
         height: word,
         index: word,
         left: word,
@@ -272,7 +272,7 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
         case .Hypertree {
             let trees: word = SchemeParams.forsTrees(p);
             let fh: word = SchemeParams.forsHeight(p);
-            if (trees == 0 || fh == 0 || trees * fh > 256 || totalHeight(p) > 64
+            if (trees == 0 || trees >= 256 || fh == 0 || fh >= 24 || trees * fh > 256 || totalHeight(p) > 64
                 || SchemeParams.bottomHeight(p) == 0 || SchemeParams.middleHeight(p) == 0
                 || SchemeParams.topHeight(p) == 0) {
                 panic(0x56);
@@ -380,7 +380,7 @@ function recoverWotsLeaf<s>(
         let rem: word = normalizeDigits(p, digest);
         let sigPtr: word = wots.chains;
         let chain: word = 0;
-        while (chain < chains) {
+        for (; true;) {
             let value: word = mload(sigPtr);
             let step: word = shr(256 - bits, rem);
             rem = shl(bits, rem);
@@ -398,6 +398,9 @@ function recoverWotsLeaf<s>(
             cursor = cursor + width;
             sigPtr = sigPtr + width;
             chain = chain + 1;
+            if (chain == chains) {
+                break;
+            }
         }
         return .Just(keccak256(scratch.leafBuf, width + addrLen + chains * width));
     }
@@ -407,7 +410,7 @@ function recoverWotsLeaf<s>(
 function foldMerklePath<s>(
     p: Proxy<s>,
     shortBuf: word,
-    treeBase: word,
+    treeState: word,
     path: MerklePath,
     leaf: word,
     leafIndex: word
@@ -420,17 +423,9 @@ function foldMerklePath<s>(
     let level: word = 1;
     while (level < limit) {
         let sibling: word = mload(sibPtr);
-        let left: word = node;
-        let right: word = sibling;
-        match (index & 1) {
-            case 0 {}
-            default {
-                left = sibling;
-                right = node;
-            }
-        }
+        let swap: word = (node ^ sibling) * (index & 1);
         index = shr(1, index);
-        node = TweakHash.parentHash(p, shortBuf, treeBase, level, index, left, right);
+        node = TweakHash.parentHash(p, shortBuf, treeState, level, index, node ^ swap, sibling ^ swap);
         sibPtr = sibPtr + width;
         level = level + 1;
     }
@@ -461,29 +456,31 @@ function recoverFors<s>(
     let bottom: word = SchemeParams.bottomHeight(p);
     let openingLen: word = forsOpeningLength(p);
     let treeStride: word = shl(fh, 1);
+    let treeEnd: word = shl(fh, trees);
 
     let tree: word = shr(bottom, index);
     let leaf: word = index & mask(bottom);
     let shortBuf: word = scratch.shortBuf;
     let cursor: word = TweakHash.prepareForsRoots(p, scratch, 0, tree, leaf);
-    let treeBase: word = TweakHash.addressBase(p, 0, tree, leaf, 3);
+    let treeState: word = TweakHash.prepareTree(p, shortBuf, TweakHash.addressBase(p, 0, tree, leaf, 3));
 
     let rem: word = digest.first;
     let treePtr: word = fors.trees;
     let treeOffset: word = 0;
-    let opening: word = 0;
-    while (opening < trees) {
+    for (; true;) {
         let leafIdx: word = treeOffset | shr(256 - fh, rem);
         rem = shl(fh, rem);
-        let leafNode: word = TweakHash.hashForsLeaf(p, shortBuf, treeBase, leafIdx, mload(treePtr));
+        let leafNode: word = TweakHash.hashForsLeaf(p, shortBuf, treeState, leafIdx, mload(treePtr));
         let root: word = foldMerklePath(
-            p, shortBuf, treeBase, MerklePath(treePtr + width, fh), leafNode, leafIdx
+            p, shortBuf, treeState, MerklePath(treePtr + width, fh), leafNode, leafIdx
         );
         mstore(cursor, root);
         cursor = cursor + width;
         treePtr = treePtr + openingLen;
         treeOffset = treeOffset + treeStride;
-        opening = opening + 1;
+        if (treeOffset == treeEnd) {
+            break;
+        }
     }
     return keccak256(scratch.leafBuf, width + addrLen + trees * width);
 }
@@ -511,7 +508,7 @@ function walkHypertree<s>(
     let layerPtr: word = layersStart;
     let layer: word = 0;
     let ok: bool = true;
-    while (layer < 3) {
+    for (; true;) {
         let height: word = layerHeight(p, layer);
         let leaf: word = index & mask(height);
         index = shr(height, index);
@@ -524,12 +521,15 @@ function walkHypertree<s>(
                 break;
             }
             case .Just(leafNode) {
-                let treeBase: word = TweakHash.addressBase(p, layer, index, 0, 2);
-                current = foldMerklePath(p, shortBuf, treeBase, opening.path, leafNode, leaf);
+                let treeState: word = TweakHash.prepareTree(p, shortBuf, TweakHash.addressBase(p, layer, index, 0, 2));
+                current = foldMerklePath(p, shortBuf, treeState, opening.path, leafNode, leaf);
             }
         }
         layerPtr = layerPtr + wotsLen + height * width;
         layer = layer + 1;
+        if (layer == 3) {
+            break;
+        }
     }
     if (ok) {
         return .Just(current);
@@ -543,14 +543,12 @@ function parseXmssSignature<s>(p: Proxy<s>, sigPtr: word) returns (XmssSignature
     let width: word = SchemeParams.digestWidth(p);
     let chains: word = SchemeParams.chainCount(p);
     let height: word = SchemeParams.bottomHeight(p);
-    let headWord: word = mload(sigPtr);
-    let leafLeTop: word = shl(224, shr(224, headWord));
-    let leafIndex: word = reverse32(shr(224, headWord));
+    let leafLeTop: word = shl(224, shr(224, mload(sigPtr)));
     let randomizer: word = mload(sigPtr + 4);
     let chainsStart: word = sigPtr + 4 + width;
     let pathStart: word = chainsStart + chains * width;
     let layer: LayerOpening = LayerOpening(WotsOpening(0, chainsStart), MerklePath(pathStart, height));
-    return XmssSignature(leafIndex, leafLeTop, randomizer, layer);
+    return XmssSignature(leafLeTop, randomizer, layer);
 }
 
 function parseSphincsSignature<s>(p: Proxy<s>, sigPtr: word) returns (SphincsSignature) where s: SchemeParams {
@@ -601,8 +599,9 @@ function verifySignature<s>(
                             return false;
                         }
                         case .Just(leaf) {
+                            let leafIndex: word = reverse32(shr(224, mload(input.signature)));
                             let computed: word = foldMerklePath(
-                                p, scratch.shortBuf, 0, sig.layer.path, leaf, sig.leafIndex
+                                p, scratch.shortBuf, 0, sig.layer.path, leaf, leafIndex
                             );
                             return digestsEqual(p, computed, input.key.root);
                         }

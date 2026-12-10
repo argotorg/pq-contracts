@@ -76,7 +76,7 @@ impl TweakHash<ToyXmss> {
     {
         return 0;
     }
-    function hashForsLeaf(p: Proxy<ToyXmss>, shortBuf: word, treeBase: word, index: word, secret: word) returns (word) {
+    function hashForsLeaf(p: Proxy<ToyXmss>, shortBuf: word, treeState: word, index: word, secret: word) returns (word) {
         return 0;
     }
     function prepareForsRoots(p: Proxy<ToyXmss>, scratch: Scratch, layer: word, tree: word, leaf: word) returns (word) {
@@ -91,16 +91,19 @@ impl TweakHash<ToyXmss> {
     function stepChain(p: Proxy<ToyXmss>, shortBuf: word, chainState: word, step: word, value: word) returns (word) {
         return TweakHash.stepChain(@Xmss, shortBuf, chainState, step, value);
     }
+    function prepareTree(p: Proxy<ToyXmss>, shortBuf: word, treeBase: word) returns (word) {
+        return 0;
+    }
     function parentHash(
         p: Proxy<ToyXmss>,
         shortBuf: word,
-        treeBase: word,
+        treeState: word,
         height: word,
         index: word,
         left: word,
         right: word
     ) returns (word) {
-        return TweakHash.parentHash(@Xmss, shortBuf, treeBase, height, index, left, right);
+        return TweakHash.parentHash(@Xmss, shortBuf, treeState, height, index, left, right);
     }
     function addressBase(p: Proxy<ToyXmss>, layer: word, tree: word, keypair: word, tag: word) returns (word) {
         return 0;
