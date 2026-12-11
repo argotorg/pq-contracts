@@ -41,7 +41,7 @@ A useful report has the source that was compiled, the exact command, the compile
 ## References
 
 - Proposals: [EIP-8141](https://github.com/ethereum/EIPs/blob/4ac9c0fd0002975c199cfdecc49f9c025d036bd6/EIPS/eip-8141.md) (frame transactions), [EIP-7851](https://github.com/ethereum/EIPs/blob/3e077bf4a72708a04cf0afeb98eabf66eeabe190/EIPS/eip-7851.md) (code-controlled delegation)
-- Compiler drafts: [classic Solidity](https://github.com/argotorg/solidity/pull/17416), [Fe](https://github.com/argotorg/fe/pull/2141), [Core Solidity](https://github.com/argotorg/solcore-rs/pull/216), and the shared backend [Sonatina #635](https://github.com/fe-lang/sonatina/pull/635) and [#648](https://github.com/fe-lang/sonatina/pull/648)
+- Compiler drafts: [classic Solidity](https://github.com/argotorg/solidity/pull/17416) (also [applied to the 0.8.38 release](https://github.com/micahscopes/solidity/tree/bogota-frame-transactions-0.8.38)), [Fe](https://github.com/argotorg/fe/pull/2141), [Core Solidity](https://github.com/argotorg/solcore-rs/pull/216), and the shared backend [Sonatina #635](https://github.com/fe-lang/sonatina/pull/635) and [#648](https://github.com/fe-lang/sonatina/pull/648)
 - Original contracts: [account.geas and migrator.geas](https://github.com/ethpandaops/spamoor/tree/d163f41154bba1b5db67ca99f9c8973c3c0d65c5/scenarios/frametx-lean); the paymaster is adapted from the assets of EIP-8141
 
 ## License
