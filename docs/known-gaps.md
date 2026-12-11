@@ -14,7 +14,7 @@ Additions and corrections are welcome: see [Feedback](../README.md#feedback).
 
 ## Classic Solidity
 
-- **Sources that declare `pragma solidity ^0.8.x` are refused.** The draft is on the 0.9 development line. Existing libraries with such a pragma cannot be imported unchanged.
+- **Two branches.** The draft pull request is on the 0.9 development line, which refuses sources that declare `pragma solidity ^0.8.x`. The branch `bogota-frame-transactions-0.8.38` applies the same change to the 0.8.38 release and accepts them. It is built as a pre-release, so a pragma that requires exactly `0.8.38` or later is refused.
 - **Needs `--experimental`** together with `--evm-version bogota`.
 - **No named constants** for the verifier addresses, approval scopes and frame modes. Contracts declare their own.
 - Everything else the ported account needed is a member of `tx`, with no inline assembly.

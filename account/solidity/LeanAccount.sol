@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity >=0.9.0;
+pragma solidity >=0.8.24;
 
 /// @title LeanAccount
 /// @notice A frame account for post-quantum keys, written in Solidity with no inline assembly. It is meant as a

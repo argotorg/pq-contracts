@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity >=0.9.0;
+pragma solidity >=0.8.24;
 
 /// @title LeanMigrator
 /// @notice Turns an externally owned account into a post-quantum account in one transaction (EIP-7702 and EIP-7851).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.9.0;
+pragma solidity >=0.8.24;
 
 /// @notice The canonical paymaster of EIP-8141 as one contract in plain Solidity, with no pay helper and no inline
 /// assembly. It is what the paymaster looks like when the compiler supports the instructions (`tx.hasclaim`,
