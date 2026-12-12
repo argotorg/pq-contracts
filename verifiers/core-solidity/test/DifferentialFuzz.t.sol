@@ -7,7 +7,8 @@ import {Verifier, VerifierVectors} from "verifier-tests/VerifierVectors.sol";
 import {LeanXmss as ClassicLeanXmss, LeanXmss144 as ClassicLeanXmss144} from "verifier-src/LeanXmss.sol";
 import {
     LeanSphincsV1 as ClassicLeanSphincsV1,
-    LeanSphincsV2 as ClassicLeanSphincsV2
+    LeanSphincsV2 as ClassicLeanSphincsV2,
+    LeanSphincsEip8141 as ClassicLeanSphincsEip8141
 } from "verifier-src/LeanSphincs.sol";
 import {LeanSphincs as ReferenceLeanSphincs} from "verifier-ref/LeanSphincs.sol";
 
@@ -27,6 +28,7 @@ contract DifferentialFuzzTest is VerifierVectors {
     SchemeTargets private xmss144;
     SchemeTargets private sphincsV1;
     SchemeTargets private sphincsV2;
+    SchemeTargets private sphincsEip8141;
 
     Vector[] private xmssAll;
     Vector[] private xmss144Valid;
@@ -35,6 +37,7 @@ contract DifferentialFuzzTest is VerifierVectors {
     Vector[] private v1All;
     Vector[] private v2Valid;
     Vector[] private v2All;
+    Vector[] private eip8141Valid;
 
     function setUp() public {
         xmss = SchemeTargets({
@@ -73,6 +76,15 @@ contract DifferentialFuzzTest is VerifierVectors {
             referenceImpl: address(new ReferenceLeanSphincs())
         });
 
+        sphincsEip8141 = SchemeTargets({
+            classic: address(new ClassicLeanSphincsEip8141()),
+            coreYul: CoreSolidity.deploy(vm, "yul", "LeanSphincsEip8141"),
+            coreSonatina: CoreSolidity.deploy(vm, "sonatina", "LeanSphincsEip8141"),
+            feBytes: CoreSolidity.deploy(vm, "fe", "LeanSphincsEip8141"),
+            feFixed: address(0),
+            referenceImpl: address(0)
+        });
+
         string[] memory xmssFixtures = fixtureFunctions("xmss");
         for (uint256 i; i < 12; ++i) {
             xmssAll.push(vector(xmssFixtures, i, true));
@@ -96,7 +108,10 @@ contract DifferentialFuzzTest is VerifierVectors {
         for (uint256 i; i < 55; ++i) {
             Vector memory item = vector(v2Fixtures, i, false);
             v2All.push(item);
-            if (item.accepted) v2Valid.push(item);
+            if (item.accepted) {
+                v2Valid.push(item);
+                if (i >= 46 && i <= 49) eip8141Valid.push(item);
+            }
         }
     }
 
@@ -116,6 +131,73 @@ contract DifferentialFuzzTest is VerifierVectors {
 
     function testFuzzSphincsV2Random(bytes calldata key, bytes calldata message, bytes calldata signature) public view {
         checkAll(sphincsV2, "leanSPHINCS-v2", key, message, signature, 36, 36);
+    }
+
+    function testFuzzSphincsEip8141Random(bytes calldata rawInput) public view {
+        checkProtocolAll(rawInput);
+    }
+
+    function testFuzzSphincsEip8141Structured(uint8 vecIdx, uint8 op, uint16 pos, uint8 param, bytes32 extra)
+        public
+        view
+    {
+        Vector memory item = cloneVector(eip8141Valid[uint256(vecIdx) % eip8141Valid.length]);
+        bytes32 keyHash = keccak256(item.key);
+        bytes32 msgWord;
+        bytes memory msgBuf = item.message;
+        assembly ("memory-safe") {
+            msgWord := mload(add(msgBuf, 32))
+        }
+        bytes memory raw = abi.encodePacked(keyHash, msgWord, item.key, item.signature);
+        uint256 mode = op % 10;
+        if (mode == 0) {
+            // Valid input unmodified.
+        } else if (mode == 1) {
+            // Corrupt key hash.
+            flipBitAt(raw, uint256(pos) % 32, param);
+        } else if (mode == 2) {
+            // Corrupt message.
+            flipBitAt(raw, 32 + (uint256(pos) % 32), param);
+        } else if (mode == 3) {
+            // Corrupt public key (and optionally recompute key hash so verification runs).
+            flipBitAt(raw, 64 + (uint256(pos) % 36), param);
+            if ((param & 1) != 0) {
+                bytes32 updatedHash;
+                assembly ("memory-safe") {
+                    updatedHash := keccak256(add(raw, 96), 36)
+                    mstore(add(raw, 32), updatedHash)
+                }
+            }
+        } else if (mode == 4) {
+            // Corrupt signature.
+            flipBitAt(raw, 100 + (uint256(pos) % 5646), param);
+        } else if (mode == 5) {
+            // Public key placed after signature.
+            raw = abi.encodePacked(keyHash, msgWord, item.signature, item.key);
+        } else if (mode == 6) {
+            // Truncate.
+            raw = sliceBytes(raw, pickShortLen(raw.length, param, pos));
+        } else if (mode == 7) {
+            // Extend.
+            raw = bytes.concat(raw, pseudoRandomBytes(pickExtendLen(param, pos), extra));
+        } else if (mode == 8) {
+            // Stage-targeted deep flip inside signature.
+            flipSphincsV2Deep(item.signature, param, pos);
+            raw = abi.encodePacked(keyHash, msgWord, item.key, item.signature);
+        } else {
+            // Random 5,746-byte payload with valid key hash.
+            bytes memory randPk = pseudoRandomBytes(36, keccak256(abi.encode(extra, uint256(1))));
+            bytes memory randSig = pseudoRandomBytes(5646, keccak256(abi.encode(extra, uint256(2))));
+            raw = abi.encodePacked(keccak256(randPk), extra, randPk, randSig);
+        }
+        checkProtocolAll(raw);
+    }
+
+    function checkProtocolAll(bytes memory rawInput) private view {
+        (bool baseOk, bytes memory baseRet) = sphincsEip8141.classic.staticcall(rawInput);
+        checkPair("leanSPHINCS-eip8141", "core-yul", baseOk, baseRet, sphincsEip8141.coreYul, rawInput);
+        checkPair("leanSPHINCS-eip8141", "core-sonatina", baseOk, baseRet, sphincsEip8141.coreSonatina, rawInput);
+        checkPair("leanSPHINCS-eip8141", "fe", baseOk, baseRet, sphincsEip8141.feBytes, rawInput);
     }
 
     // Exercise leanXMSS at leaf_index = 0xffffffff with a randomizer satisfying digitSum == 133,

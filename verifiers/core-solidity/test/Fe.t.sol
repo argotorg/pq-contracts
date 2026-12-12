@@ -7,7 +7,8 @@ import {
     XmssVectors,
     Xmss144Vectors,
     SphincsV1Vectors,
-    SphincsV2Vectors
+    SphincsV2Vectors,
+    SphincsEip8141Vectors
 } from "verifier-tests/VerifierVectors.sol";
 
 interface Fixed32Verifier {
@@ -42,6 +43,12 @@ contract FeSphincsV1Test is SphincsV1Vectors {
 contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
+    }
+}
+
+contract FeSphincsEip8141Test is SphincsEip8141Vectors {
+    function deploySphincsEip8141() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincsEip8141");
     }
 }
 

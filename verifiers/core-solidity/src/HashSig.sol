@@ -39,6 +39,7 @@ export {
     digestBits,
     recoverWotsLeaf,
     foldMerklePath,
+    verifyHypertreePointers,
     verifySignature
 };
 
@@ -589,6 +590,28 @@ function parseVerifiedInput<s>(
 }
 
 // --- Unified generic verifier serving leanXMSS and both leanSPHINCS schemes ---
+
+function verifyHypertreePointers<s>(p: Proxy<s>, keyPtr: word, msgPtr: word, sigPtr: word) returns (bool)
+where s: SchemeParams, s: TweakHash
+{
+    let valid: comptime<word> = validateSchemeParams(p);
+    let pk: PublicKey = TweakHash.parsePublicKey(p, keyPtr);
+    let scratch: Scratch = allocateScratch(p, pk.seed);
+    let sig: SphincsSignature = parseSphincsSignature(p, sigPtr);
+    let msgDigest: MessageDigest = TweakHash.hashHypertreeMessage(
+        p, scratch.shortBuf, sig.randomizer, pk, msgPtr
+    );
+    let index: word = splitHypertreeIndex(p, msgDigest);
+    let forsRoot: word = recoverFors(p, scratch, msgDigest, index, sig.fors);
+    match (walkHypertree(p, scratch, forsRoot, index, sig.layers)) {
+        case .Nothing {
+            return false;
+        }
+        case .Just(computed) {
+            return digestsEqual(p, computed, pk.root);
+        }
+    }
+}
 
 function verifySignature<s>(
     p: Proxy<s>,

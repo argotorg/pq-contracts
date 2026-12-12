@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {Vm, XmssVectors, Xmss144Vectors, SphincsV1Vectors, SphincsV2Vectors} from "verifier-tests/VerifierVectors.sol";
+import {
+    Vm,
+    XmssVectors,
+    Xmss144Vectors,
+    SphincsV1Vectors,
+    SphincsV2Vectors,
+    SphincsEip8141Vectors
+} from "verifier-tests/VerifierVectors.sol";
 
 library CoreSolidity {
     function deploy(Vm vm, string memory backend, string memory name) internal returns (address target) {
@@ -38,6 +45,12 @@ contract YulSphincsV2Test is SphincsV2Vectors {
     }
 }
 
+contract YulSphincsEip8141Test is SphincsEip8141Vectors {
+    function deploySphincsEip8141() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "yul", "LeanSphincsEip8141");
+    }
+}
+
 contract SonatinaXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
         return CoreSolidity.deploy(vm, "sonatina", "LeanXmss");
@@ -59,6 +72,12 @@ contract SonatinaSphincsV1Test is SphincsV1Vectors {
 contract SonatinaSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "sonatina", "LeanSphincsV2");
+    }
+}
+
+contract SonatinaSphincsEip8141Test is SphincsEip8141Vectors {
+    function deploySphincsEip8141() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "sonatina", "LeanSphincsEip8141");
     }
 }
 

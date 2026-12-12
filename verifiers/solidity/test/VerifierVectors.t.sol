@@ -2,9 +2,15 @@
 pragma solidity ^0.8.24;
 
 import {LeanXmss, LeanXmss144} from "../src/LeanXmss.sol";
-import {LeanSphincsV1, LeanSphincsV2} from "../src/LeanSphincs.sol";
+import {LeanSphincsV1, LeanSphincsV2, LeanSphincsEip8141} from "../src/LeanSphincs.sol";
 import {LeanSphincs as ReferenceLeanSphincs} from "../reference/LeanSphincs.sol";
-import {XmssVectors, Xmss144Vectors, SphincsV1Vectors, SphincsV2Vectors} from "./VerifierVectors.sol";
+import {
+    XmssVectors,
+    Xmss144Vectors,
+    SphincsV1Vectors,
+    SphincsV2Vectors,
+    SphincsEip8141Vectors
+} from "./VerifierVectors.sol";
 
 contract ClassicXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
@@ -27,6 +33,12 @@ contract ClassicSphincsV1Test is SphincsV1Vectors {
 contract ClassicSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return address(new LeanSphincsV2());
+    }
+}
+
+contract ClassicSphincsEip8141Test is SphincsEip8141Vectors {
+    function deploySphincsEip8141() internal override returns (address) {
+        return address(new LeanSphincsEip8141());
     }
 }
 
