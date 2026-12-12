@@ -444,71 +444,35 @@ fn chain_tail_w16<const N: usize, const FROM: usize, H: ChainStep<N>>(
     v
 }
 
-const fn nibble_max(d: u256) -> u256 {
-    ((d + 1) << 252) - 1
-}
-
-/// Dispatch a base-16 WOTS+C chain directly on the top nibble of `rem`
-/// (avoiding a per-chain `>> 252`), using a Huffman-weighted binary tree
-/// matched to WOTS+C's high-digit distribution (`mean ≈ 9.44`).
+/// Dispatch a base-16 WOTS+C chain via a dense `match` that Sonatina lowers
+/// to an O(1) packed `PUSH32` jump table with zero bounds check (`digit <= 15`).
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn chain_w16_top<const N: usize, H: ChainStep<N>>(
+fn chain_w16<const N: usize, H: ChainStep<N>>(
     domain: H,
     chain: usize,
-    rem: u256,
+    digit: usize,
     value: Digest<N>,
 ) -> Digest<N>
     uses (work: mut WorkBuf)
 {
-    if rem <= nibble_max(d: 10) {
-        if rem <= nibble_max(d: 6) {
-            if rem <= nibble_max(d: 3) {
-                if rem <= nibble_max(d: 1) {
-                    if rem <= nibble_max(d: 0) {
-                        chain_tail_w16<N, 0, H>(domain, chain, value)
-                    } else {
-                        chain_tail_w16<N, 1, H>(domain, chain, value)
-                    }
-                } else if rem <= nibble_max(d: 2) {
-                    chain_tail_w16<N, 2, H>(domain, chain, value)
-                } else {
-                    chain_tail_w16<N, 3, H>(domain, chain, value)
-                }
-            } else if rem <= nibble_max(d: 5) {
-                if rem <= nibble_max(d: 4) {
-                    chain_tail_w16<N, 4, H>(domain, chain, value)
-                } else {
-                    chain_tail_w16<N, 5, H>(domain, chain, value)
-                }
-            } else {
-                chain_tail_w16<N, 6, H>(domain, chain, value)
-            }
-        } else if rem <= nibble_max(d: 8) {
-            if rem <= nibble_max(d: 7) {
-                chain_tail_w16<N, 7, H>(domain, chain, value)
-            } else {
-                chain_tail_w16<N, 8, H>(domain, chain, value)
-            }
-        } else if rem <= nibble_max(d: 9) {
-            chain_tail_w16<N, 9, H>(domain, chain, value)
-        } else {
-            chain_tail_w16<N, 10, H>(domain, chain, value)
-        }
-    } else if rem <= nibble_max(d: 13) {
-        if rem <= nibble_max(d: 12) {
-            if rem <= nibble_max(d: 11) {
-                chain_tail_w16<N, 11, H>(domain, chain, value)
-            } else {
-                chain_tail_w16<N, 12, H>(domain, chain, value)
-            }
-        } else {
-            chain_tail_w16<N, 13, H>(domain, chain, value)
-        }
-    } else if rem <= nibble_max(d: 14) {
-        chain_tail_w16<N, 14, H>(domain, chain, value)
-    } else {
-        value
+    match digit {
+        0 => chain_tail_w16<N, 0, H>(domain, chain, value),
+        1 => chain_tail_w16<N, 1, H>(domain, chain, value),
+        2 => chain_tail_w16<N, 2, H>(domain, chain, value),
+        3 => chain_tail_w16<N, 3, H>(domain, chain, value),
+        4 => chain_tail_w16<N, 4, H>(domain, chain, value),
+        5 => chain_tail_w16<N, 5, H>(domain, chain, value),
+        6 => chain_tail_w16<N, 6, H>(domain, chain, value),
+        7 => chain_tail_w16<N, 7, H>(domain, chain, value),
+        8 => chain_tail_w16<N, 8, H>(domain, chain, value),
+        9 => chain_tail_w16<N, 9, H>(domain, chain, value),
+        10 => chain_tail_w16<N, 10, H>(domain, chain, value),
+        11 => chain_tail_w16<N, 11, H>(domain, chain, value),
+        12 => chain_tail_w16<N, 12, H>(domain, chain, value),
+        13 => chain_tail_w16<N, 13, H>(domain, chain, value),
+        14 => chain_tail_w16<N, 14, H>(domain, chain, value),
+        _ => value,
     }
 }
 
@@ -549,11 +513,11 @@ fn wots_step_w16<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
 )
     uses (work: mut WorkBuf)
 {
-    let top = rem
+    let digit: usize = (rem >> 252).downcast_truncate()
     rem <<= 4
     let value = read_cursor_digest<W::N, C>(cursor: sig)
     domain.prepare_chain(chain)
-    let end = chain_w16_top<W::N, H>(domain, chain, rem: top, value)
+    let end = chain_w16<W::N, H>(domain, chain, digit, value)
     comp.write_word(value: end.raw)
     comp = comp.advance(delta: W::N)
     sig = sig.advance(delta: W::N)
@@ -597,7 +561,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
             var value = read_cursor_digest<W::N, C>(cursor: sig)
             if W::MAX_DIGIT == 15 {
                 domain.prepare_chain(chain)
-                value = chain_w16_top<W::N, H>(domain, chain, rem: top, value)
+                value = chain_w16<W::N, H>(domain, chain, digit, value)
             } else if W::MAX_DIGIT == 3 {
                 if digit < 3 {
                     domain.prepare_chain(chain)
