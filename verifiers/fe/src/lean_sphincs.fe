@@ -296,15 +296,12 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
 
     var comp = compression.cursor(offset: S::PREFIX)
     if S::FORS_TREES * S::FORS_HEIGHT <= 256 {
-        let stride: u64 = (1 as u64) << height_shift
-        let fors_trees_u64: u64 = S::FORS_TREES.downcast_unchecked()
-        let limit: u64 = fors_trees_u64 << height_shift
-        var tree_base: u64 = 0
-        while tree_base < limit {
+        #[unroll]
+        for opening in 0..S::FORS_TREES {
             let leaf_idx: u64 = (fors_bits >> top_shift).downcast_truncate()
             fors_bits <<= step_shift
-            let leaf_index = tree_base | leaf_idx
-            tree_base += stride
+            let tree_number: u64 = opening.downcast_unchecked()
+            let leaf_index = (tree_number << height_shift) | leaf_idx
 
             // FORS leaf hash at height 0: single MSTORE writes height=0 and index.
             work.write_word(offset: S::PREFIX, value: sig.read_word_prefix())
@@ -323,6 +320,7 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
             comp = comp.advance(delta: S::Wots::N)
         }
     } else {
+        #[unroll]
         for opening in 0..S::FORS_TREES {
             let leaf_idx = digest_bits(digest, offset: opening * S::FORS_HEIGHT, width: S::FORS_HEIGHT)
             let tree_number: u64 = opening.downcast_unchecked()

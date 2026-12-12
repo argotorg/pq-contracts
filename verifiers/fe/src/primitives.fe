@@ -502,28 +502,6 @@ fn chain_w4<const N: usize, H: ChainStep<N>>(
     v
 }
 
-#[arithmetic(unchecked)]
-#[inline(always)]
-fn wots_step_w16<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
-    domain: H,
-    chain: mut usize,
-    rem: mut u256,
-    sig: mut C,
-    comp: mut LeafCursor,
-)
-    uses (work: mut WorkBuf)
-{
-    let digit: usize = (rem >> 252).downcast_truncate()
-    rem <<= 4
-    let value = read_cursor_digest<W::N, C>(cursor: sig)
-    domain.prepare_chain(chain)
-    let end = chain_w16<W::N, H>(domain, chain, digit, value)
-    comp.write_word(value: end.raw)
-    comp = comp.advance(delta: W::N)
-    sig = sig.advance(delta: W::N)
-    chain += 1
-}
-
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
 /// consuming `W::CHAINS * W::N` bytes from `signature`, writing each endpoint
 /// into `compression` starting at `COMPRESSION_OFFSET`, and hashing
@@ -543,71 +521,39 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
     var rem = wots_normalize_digits<W>(digest)
     var sig = signature
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
-    if W::MAX_DIGIT == 15 && W::CHAINS % 4 == 0 {
-        var chain: usize = 0
-        while chain < W::CHAINS {
-            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
-            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
-            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
-            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
-        }
-    } else {
-        let top_shift = (256 - W::DIGIT_BITS) as u256
-        let step_shift = W::DIGIT_BITS as u256
-        for chain in 0..W::CHAINS {
-            let top = rem
-            let digit: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            var value = read_cursor_digest<W::N, C>(cursor: sig)
-            if W::MAX_DIGIT == 15 {
+    let top_shift = (256 - W::DIGIT_BITS) as u256
+    let step_shift = W::DIGIT_BITS as u256
+    #[unroll]
+    for chain in 0..W::CHAINS {
+        let digit: usize = (rem >> top_shift).downcast_truncate()
+        rem <<= step_shift
+        var value = read_cursor_digest<W::N, C>(cursor: sig)
+        if W::MAX_DIGIT == 15 {
+            domain.prepare_chain(chain)
+            value = chain_w16<W::N, H>(domain, chain, digit, value)
+        } else if W::MAX_DIGIT == 3 {
+            if digit < 3 {
                 domain.prepare_chain(chain)
-                value = chain_w16<W::N, H>(domain, chain, digit, value)
-            } else if W::MAX_DIGIT == 3 {
-                if digit < 3 {
-                    domain.prepare_chain(chain)
-                    value = chain_w4<W::N, H>(domain, chain, digit, value)
-                }
-            } else if digit < W::MAX_DIGIT {
-                domain.prepare_chain(chain)
-                var from = digit
-                loop {
-                    value = domain.step_hash(chain, from, value)
-                    from += 1
-                    if from >= W::MAX_DIGIT {
-                        break
-                    }
+                value = chain_w4<W::N, H>(domain, chain, digit, value)
+            }
+        } else if digit < W::MAX_DIGIT {
+            domain.prepare_chain(chain)
+            var from = digit
+            loop {
+                value = domain.step_hash(chain, from, value)
+                from += 1
+                if from >= W::MAX_DIGIT {
+                    break
                 }
             }
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-            sig = sig.advance(delta: W::N)
         }
+        comp.write_word(value: value.raw)
+        comp = comp.advance(delta: W::N)
+        sig = sig.advance(delta: W::N)
     }
     Option::Some(
         Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
     )
-}
-
-#[arithmetic(unchecked)]
-#[inline(always)]
-fn merkle_step<const N: usize, const LEVEL: usize, H: NodeStep<N>, C: ByteCursor>(
-    domain: H,
-    node: mut Digest<N>,
-    index: mut u64,
-    signature: mut C,
-)
-    uses (work: mut WorkBuf)
-{
-    let right_bit: usize = (index & 1).downcast_truncate()
-    index >>= 1
-    node = domain.node_hash(
-        height: LEVEL,
-        index,
-        node,
-        sibling: signature,
-        right_bit,
-    )
-    signature = signature.advance(delta: N)
 }
 
 #[arithmetic(unchecked)]
@@ -621,43 +567,21 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
     uses (work: mut WorkBuf)
 {
     var sig = signature
-    if HEIGHT > 32 {
-        return merkle_fold<N, H, C>(domain, leaf, leaf_index, height: HEIGHT, signature: mut sig)
-    }
     var node = leaf
     var index = leaf_index
-    if HEIGHT >= 1 { merkle_step<N, 1, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 2 { merkle_step<N, 2, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 3 { merkle_step<N, 3, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 4 { merkle_step<N, 4, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 5 { merkle_step<N, 5, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 6 { merkle_step<N, 6, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 7 { merkle_step<N, 7, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 8 { merkle_step<N, 8, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 9 { merkle_step<N, 9, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 10 { merkle_step<N, 10, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 11 { merkle_step<N, 11, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 12 { merkle_step<N, 12, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 13 { merkle_step<N, 13, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 14 { merkle_step<N, 14, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 15 { merkle_step<N, 15, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 16 { merkle_step<N, 16, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 17 { merkle_step<N, 17, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 18 { merkle_step<N, 18, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 19 { merkle_step<N, 19, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 20 { merkle_step<N, 20, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 21 { merkle_step<N, 21, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 22 { merkle_step<N, 22, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 23 { merkle_step<N, 23, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 24 { merkle_step<N, 24, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 25 { merkle_step<N, 25, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 26 { merkle_step<N, 26, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 27 { merkle_step<N, 27, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 28 { merkle_step<N, 28, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 29 { merkle_step<N, 29, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 30 { merkle_step<N, 30, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 31 { merkle_step<N, 31, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
-    if HEIGHT >= 32 { merkle_step<N, 32, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    #[unroll]
+    for level in 1..(HEIGHT + 1) {
+        let right_bit: usize = (index & 1).downcast_truncate()
+        index >>= 1
+        node = domain.node_hash(
+            height: level,
+            index,
+            node,
+            sibling: sig,
+            right_bit,
+        )
+        sig = sig.advance(delta: N)
+    }
     node
 }
 
