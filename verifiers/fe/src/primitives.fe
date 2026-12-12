@@ -385,46 +385,191 @@ pub(ingot) trait ChainStep<const N: usize> {
 }
 
 pub(ingot) trait NodeStep<const N: usize> {
-    fn node_hash(
+    fn node_hash<C: ByteCursor>(
         self,
         height: usize,
         index: u64,
         node: Digest<N>,
-        sibling: Digest<N>,
-        right_child: bool,
+        sibling: C,
+        right_bit: usize,
     ) -> Digest<N>
         uses (work: mut WorkBuf)
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn write_ordered_pair<const N: usize>(
+pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
     offset: usize,
     node: Digest<N>,
-    sibling: Digest<N>,
-    right_child: bool,
+    sibling: C,
+    right_bit: usize,
 )
     uses (work: mut WorkBuf)
 {
-    if right_child {
-        work.write_word(offset, value: sibling.raw)
-        work.write_word(offset: offset + N, value: node.raw)
-    } else {
+    let sib = sibling.read_word_prefix()
+    if right_bit == 0 {
         work.write_word(offset, value: node.raw)
-        work.write_word(offset: offset + N, value: sibling.raw)
+        work.write_word(offset: offset + N, value: sib)
+    } else {
+        work.write_word(offset, value: sib)
+        work.write_word(offset: offset + N, value: node.raw)
     }
 }
 
-/// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
-/// advancing `signature` across the `W::CHAINS` chain starts, writing each
-/// endpoint into `compression` starting at `compression_offset`, and hashing
-/// `compression_offset + W::CHAINS * W::N` bytes.
 #[arithmetic(unchecked)]
-pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
-    digest: Digest<W::N>,
-    signature: mut C,
+#[inline(always)]
+fn chain_tail_w16<const N: usize, const FROM: usize, H: ChainStep<N>>(
     domain: H,
-    compression_offset: usize,
+    chain: usize,
+    value: Digest<N>,
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
+    var v = value
+    if FROM <= 0 { v = domain.step_hash(chain, from: 0, value: v) }
+    if FROM <= 1 { v = domain.step_hash(chain, from: 1, value: v) }
+    if FROM <= 2 { v = domain.step_hash(chain, from: 2, value: v) }
+    if FROM <= 3 { v = domain.step_hash(chain, from: 3, value: v) }
+    if FROM <= 4 { v = domain.step_hash(chain, from: 4, value: v) }
+    if FROM <= 5 { v = domain.step_hash(chain, from: 5, value: v) }
+    if FROM <= 6 { v = domain.step_hash(chain, from: 6, value: v) }
+    if FROM <= 7 { v = domain.step_hash(chain, from: 7, value: v) }
+    if FROM <= 8 { v = domain.step_hash(chain, from: 8, value: v) }
+    if FROM <= 9 { v = domain.step_hash(chain, from: 9, value: v) }
+    if FROM <= 10 { v = domain.step_hash(chain, from: 10, value: v) }
+    if FROM <= 11 { v = domain.step_hash(chain, from: 11, value: v) }
+    if FROM <= 12 { v = domain.step_hash(chain, from: 12, value: v) }
+    if FROM <= 13 { v = domain.step_hash(chain, from: 13, value: v) }
+    if FROM <= 14 { v = domain.step_hash(chain, from: 14, value: v) }
+    v
+}
+
+const fn nibble_max(d: u256) -> u256 {
+    ((d + 1) << 252) - 1
+}
+
+/// Dispatch a base-16 WOTS+C chain directly on the top nibble of `rem`
+/// (avoiding a per-chain `>> 252`), using a Huffman-weighted binary tree
+/// matched to WOTS+C's high-digit distribution (`mean ≈ 9.44`).
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn chain_w16_top<const N: usize, H: ChainStep<N>>(
+    domain: H,
+    chain: usize,
+    rem: u256,
+    value: Digest<N>,
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
+    if rem <= nibble_max(d: 10) {
+        if rem <= nibble_max(d: 6) {
+            if rem <= nibble_max(d: 3) {
+                if rem <= nibble_max(d: 1) {
+                    if rem <= nibble_max(d: 0) {
+                        chain_tail_w16<N, 0, H>(domain, chain, value)
+                    } else {
+                        chain_tail_w16<N, 1, H>(domain, chain, value)
+                    }
+                } else if rem <= nibble_max(d: 2) {
+                    chain_tail_w16<N, 2, H>(domain, chain, value)
+                } else {
+                    chain_tail_w16<N, 3, H>(domain, chain, value)
+                }
+            } else if rem <= nibble_max(d: 5) {
+                if rem <= nibble_max(d: 4) {
+                    chain_tail_w16<N, 4, H>(domain, chain, value)
+                } else {
+                    chain_tail_w16<N, 5, H>(domain, chain, value)
+                }
+            } else {
+                chain_tail_w16<N, 6, H>(domain, chain, value)
+            }
+        } else if rem <= nibble_max(d: 8) {
+            if rem <= nibble_max(d: 7) {
+                chain_tail_w16<N, 7, H>(domain, chain, value)
+            } else {
+                chain_tail_w16<N, 8, H>(domain, chain, value)
+            }
+        } else if rem <= nibble_max(d: 9) {
+            chain_tail_w16<N, 9, H>(domain, chain, value)
+        } else {
+            chain_tail_w16<N, 10, H>(domain, chain, value)
+        }
+    } else if rem <= nibble_max(d: 13) {
+        if rem <= nibble_max(d: 12) {
+            if rem <= nibble_max(d: 11) {
+                chain_tail_w16<N, 11, H>(domain, chain, value)
+            } else {
+                chain_tail_w16<N, 12, H>(domain, chain, value)
+            }
+        } else {
+            chain_tail_w16<N, 13, H>(domain, chain, value)
+        }
+    } else if rem <= nibble_max(d: 14) {
+        chain_tail_w16<N, 14, H>(domain, chain, value)
+    } else {
+        value
+    }
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn chain_w4<const N: usize, H: ChainStep<N>>(
+    domain: H,
+    chain: usize,
+    digit: usize,
+    value: Digest<N>,
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
+    var v = value
+    if digit < 2 {
+        if digit == 0 {
+            v = domain.step_hash(chain, from: 0, value: v)
+            v = domain.step_hash(chain, from: 1, value: v)
+            v = domain.step_hash(chain, from: 2, value: v)
+        } else {
+            v = domain.step_hash(chain, from: 1, value: v)
+            v = domain.step_hash(chain, from: 2, value: v)
+        }
+    } else if digit == 2 {
+        v = domain.step_hash(chain, from: 2, value: v)
+    }
+    v
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn wots_step_w16<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
+    domain: H,
+    chain: mut usize,
+    rem: mut u256,
+    sig: mut C,
+    comp: mut LeafCursor,
+)
+    uses (work: mut WorkBuf)
+{
+    let top = rem
+    rem <<= 4
+    let value = read_cursor_digest<W::N, C>(cursor: sig)
+    domain.prepare_chain(chain)
+    let end = chain_w16_top<W::N, H>(domain, chain, rem: top, value)
+    comp.write_word(value: end.raw)
+    comp = comp.advance(delta: W::N)
+    sig = sig.advance(delta: W::N)
+    chain += 1
+}
+
+/// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
+/// consuming `W::CHAINS * W::N` bytes from `signature`, writing each endpoint
+/// into `compression` starting at `COMPRESSION_OFFSET`, and hashing
+/// `COMPRESSION_OFFSET + W::CHAINS * W::N` bytes.
+#[arithmetic(unchecked)]
+#[inline(never)]
+pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
+    digest: Digest<W::N>,
+    signature: C,
+    domain: H,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
@@ -432,31 +577,124 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor>(
         return Option::None
     }
     var rem = wots_normalize_digits<W>(digest)
-    let top_shift = (256 - W::DIGIT_BITS) as u256
-    let step_shift = W::DIGIT_BITS as u256
-    var comp = compression.cursor(offset: compression_offset)
-    for chain in 0..W::CHAINS {
-        let digit: usize = (rem >> top_shift).downcast_truncate()
-        rem <<= step_shift
-        var value = read_cursor_digest<W::N, C>(cursor: signature)
-        if digit < W::MAX_DIGIT {
-            domain.prepare_chain(chain)
-            var from = digit
-            loop {
-                value = domain.step_hash(chain, from, value)
-                from += 1
-                if from >= W::MAX_DIGIT {
-                    break
+    var sig = signature
+    var comp = compression.cursor(offset: COMPRESSION_OFFSET)
+    if W::MAX_DIGIT == 15 && W::CHAINS % 4 == 0 {
+        var chain: usize = 0
+        while chain < W::CHAINS {
+            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
+            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
+            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
+            wots_step_w16<W, H, C>(domain, chain: mut chain, rem: mut rem, sig: mut sig, comp: mut comp)
+        }
+    } else {
+        let top_shift = (256 - W::DIGIT_BITS) as u256
+        let step_shift = W::DIGIT_BITS as u256
+        for chain in 0..W::CHAINS {
+            let top = rem
+            let digit: usize = (rem >> top_shift).downcast_truncate()
+            rem <<= step_shift
+            var value = read_cursor_digest<W::N, C>(cursor: sig)
+            if W::MAX_DIGIT == 15 {
+                domain.prepare_chain(chain)
+                value = chain_w16_top<W::N, H>(domain, chain, rem: top, value)
+            } else if W::MAX_DIGIT == 3 {
+                if digit < 3 {
+                    domain.prepare_chain(chain)
+                    value = chain_w4<W::N, H>(domain, chain, digit, value)
+                }
+            } else if digit < W::MAX_DIGIT {
+                domain.prepare_chain(chain)
+                var from = digit
+                loop {
+                    value = domain.step_hash(chain, from, value)
+                    from += 1
+                    if from >= W::MAX_DIGIT {
+                        break
+                    }
                 }
             }
+            comp.write_word(value: value.raw)
+            comp = comp.advance(delta: W::N)
+            sig = sig.advance(delta: W::N)
         }
-        comp.write_word(value: value.raw)
-        comp = comp.advance(delta: W::N)
-        signature = signature.advance(delta: W::N)
     }
     Option::Some(
-        Digest<W::N>::from_raw(raw: compression.keccak(len: compression_offset + W::CHAINS * W::N)),
+        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
     )
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn merkle_step<const N: usize, const LEVEL: usize, H: NodeStep<N>, C: ByteCursor>(
+    domain: H,
+    node: mut Digest<N>,
+    index: mut u64,
+    signature: mut C,
+)
+    uses (work: mut WorkBuf)
+{
+    let right_bit: usize = (index & 1).downcast_truncate()
+    index >>= 1
+    node = domain.node_hash(
+        height: LEVEL,
+        index,
+        node,
+        sibling: signature,
+        right_bit,
+    )
+    signature = signature.advance(delta: N)
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep<N>, C: ByteCursor>(
+    domain: H,
+    leaf: Digest<N>,
+    leaf_index: u64,
+    signature: C,
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
+    var sig = signature
+    if HEIGHT > 32 {
+        return merkle_fold<N, H, C>(domain, leaf, leaf_index, height: HEIGHT, signature: mut sig)
+    }
+    var node = leaf
+    var index = leaf_index
+    if HEIGHT >= 1 { merkle_step<N, 1, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 2 { merkle_step<N, 2, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 3 { merkle_step<N, 3, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 4 { merkle_step<N, 4, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 5 { merkle_step<N, 5, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 6 { merkle_step<N, 6, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 7 { merkle_step<N, 7, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 8 { merkle_step<N, 8, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 9 { merkle_step<N, 9, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 10 { merkle_step<N, 10, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 11 { merkle_step<N, 11, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 12 { merkle_step<N, 12, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 13 { merkle_step<N, 13, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 14 { merkle_step<N, 14, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 15 { merkle_step<N, 15, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 16 { merkle_step<N, 16, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 17 { merkle_step<N, 17, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 18 { merkle_step<N, 18, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 19 { merkle_step<N, 19, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 20 { merkle_step<N, 20, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 21 { merkle_step<N, 21, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 22 { merkle_step<N, 22, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 23 { merkle_step<N, 23, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 24 { merkle_step<N, 24, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 25 { merkle_step<N, 25, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 26 { merkle_step<N, 26, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 27 { merkle_step<N, 27, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 28 { merkle_step<N, 28, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 29 { merkle_step<N, 29, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 30 { merkle_step<N, 30, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 31 { merkle_step<N, 31, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    if HEIGHT >= 32 { merkle_step<N, 32, H, C>(domain, node: mut node, index: mut index, signature: mut sig) }
+    node
 }
 
 #[arithmetic(unchecked)]
@@ -474,10 +712,9 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     let limit = height + 1
     var level: usize = 1
     while level < limit {
-        let sibling = read_cursor_digest<N, C>(cursor: signature)
-        let right_child = (index & 1) != 0
+        let right_bit: usize = (index & 1).downcast_truncate()
         index >>= 1
-        node = domain.node_hash(height: level, index, node, sibling, right_child)
+        node = domain.node_hash(height: level, index, node, sibling: signature, right_bit)
         signature = signature.advance(delta: N)
         level += 1
     }

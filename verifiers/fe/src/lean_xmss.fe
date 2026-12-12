@@ -127,13 +127,13 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
 impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn node_hash(
+    fn node_hash<C: ByteCursor>(
         self,
         height: usize,
         index: u64,
         node: Digest<X::Wots::N>,
-        sibling: Digest<X::Wots::N>,
-        right_child: bool,
+        sibling: C,
+        right_bit: usize,
     ) -> Digest<X::Wots::N>
         uses (work: mut WorkBuf)
     {
@@ -145,7 +145,7 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
         work.write_byte(offset: X::Wots::N + 2, value: (idx32 >> 16).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 3, value: (idx32 >> 24).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 4, value: height.downcast_truncate())
-        write_ordered_pair<X::Wots::N>(offset: X::PREFIX_LEN, node, sibling, right_child)
+        write_ordered_pair<X::Wots::N, C>(offset: X::PREFIX_LEN, node, sibling, right_bit)
         Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
@@ -200,14 +200,14 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCurs
     work.write_word(offset: X::Wots::N, value: leaf_index_le | CHAIN_TAG)
     let domain = Domain<X> {}
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>, S>(
+        wots_complete<X::Wots, Domain<X>, S, X::PREFIX_LEN>(
             digest,
-            signature: mut cursor,
+            signature: cursor,
             domain,
-            compression_offset: X::PREFIX_LEN,
         )
     }
     let Option::Some(leaf) = leaf_opt else { return false }
+    cursor = cursor.advance(delta: X::Wots::CHAINS * X::Wots::N)
 
     // Pre-seed the Merkle node address template once (byte 7 = NODE, rest zero).
     work.write_word(offset: X::Wots::N, value: NODE_TAG)
