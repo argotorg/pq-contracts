@@ -2,7 +2,7 @@
 //! Solidity ABI entry points for the four raw-byte verifiers.
 
 use core::Copy
-use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, Decode, Encode}
+use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, ByteSource, Decode, Encode}
 use std::abi::{Bytes32, SolCompat}
 use std::evm::CallData
 use ingot::{lean_xmss, primitives::{ByteCursor, ByteSlice}, sphincs_v1, sphincs_v2, xmss_144}
@@ -98,6 +98,12 @@ impl ByteCursor for CalldataBytes {
     #[inline(always)]
     fn read_word_prefix(self) -> u256 {
         CallData::new().word_at(self.start)
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn copy_to_memory(self, dest: *u8, len: usize) {
+        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.start, len: len as u256) }
     }
 
     #[arithmetic(unchecked)]

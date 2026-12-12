@@ -48,27 +48,21 @@ impl ChainStep<16> for TestDomain {
 }
 
 impl NodeStep<16> for TestDomain {
-    fn node_hash<C: ByteCursor>(
-        self,
-        height: usize,
-        index: u64,
-        node: Digest<16>,
-        sibling: C,
-        right_bit: usize,
-    ) -> Digest<16>
+    const PREFIX: usize = 32
+    const NODE_INPUT_LEN: usize = 64
+
+    fn write_node_adrs(self, height: usize, index: u64)
         uses (work: mut WorkBuf)
     {
-        work.write_word(
-            offset: 16,
-            value: xmss_address(
-                tag: 3,
-                step: 0,
-                high: height.downcast_unchecked(),
-                low: index.downcast_unchecked(),
-            ),
+        let word = xmss_address(
+            tag: 3,
+            step: 0,
+            high: height.downcast_unchecked(),
+            low: index.downcast_unchecked(),
         )
-        write_ordered_pair<16, C>(offset: 32, node, sibling, right_bit)
-        Digest<16>::from_raw(raw: work.keccak(len: 64))
+        for i in 0..16 {
+            work.write_byte(offset: 16 + i, value: (word >> ((31 - i) * 8) as u256).downcast_truncate())
+        }
     }
 }
 

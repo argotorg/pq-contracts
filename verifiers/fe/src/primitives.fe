@@ -23,6 +23,7 @@ pub(ingot) trait ByteSlice {
 pub(ingot) trait ByteCursor: Copy {
     fn len(self) -> usize
     fn read_word_prefix(self) -> u256
+    fn copy_to_memory(self, dest: *u8, len: usize)
     fn advance(self, delta: usize) -> Self
 }
 
@@ -82,6 +83,14 @@ impl ByteCursor for MemCursor {
     fn read_word_prefix(self) -> u256 {
         let span = unsafe { MemSpan::from_raw_parts(ptr: self.ptr, len: self.len) }
         span.read_word_prefix(offset: 0)
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn copy_to_memory(self, dest: *u8, len: usize) {
+        for i in 0..len {
+            unsafe { *ptr::offset_bytes(dest, i) = *ptr::offset_bytes(self.ptr, i) }
+        }
     }
 
     #[arithmetic(unchecked)]
@@ -178,6 +187,7 @@ impl<const CAP: usize> Scratch<CAP> {
 pub(ingot) trait WorkBuf {
     fn write_word(mut self, offset: usize, value: u256)
     fn write_byte(mut self, offset: usize, value: u8)
+    fn ptr_at(mut self, offset: usize) -> *u8
     fn keccak(self, len: usize) -> u256
 }
 
@@ -219,6 +229,11 @@ impl<const CAP: usize> WorkBuf for Scratch<CAP> {
     #[inline(always)]
     fn write_byte(mut self, offset: usize, value: u8) {
         self.write_byte(offset, value)
+    }
+
+    #[inline(always)]
+    fn ptr_at(mut self, offset: usize) -> *u8 {
+        ptr::offset_bytes(self.buf.ptr(), offset)
     }
 
     #[inline(always)]
@@ -385,14 +400,12 @@ pub(ingot) trait ChainStep<const N: usize> {
 }
 
 pub(ingot) trait NodeStep<const N: usize> {
-    fn node_hash<C: ByteCursor>(
-        self,
-        height: usize,
-        index: u64,
-        node: Digest<N>,
-        sibling: C,
-        right_bit: usize,
-    ) -> Digest<N>
+    const PREFIX: usize
+    const NODE_INPUT_LEN: usize
+
+    /// Write the Merkle node address for `(height, index)` into `work[..PREFIX]`,
+    /// without clobbering the child payload at `work[PREFIX..NODE_INPUT_LEN]`.
+    fn write_node_adrs(self, height: usize, index: u64)
         uses (work: mut WorkBuf)
 }
 
@@ -406,14 +419,10 @@ pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
 )
     uses (work: mut WorkBuf)
 {
-    let sib = sibling.read_word_prefix()
-    if right_bit == 0 {
-        work.write_word(offset, value: node.raw)
-        work.write_word(offset: offset + N, value: sib)
-    } else {
-        work.write_word(offset, value: sib)
-        work.write_word(offset: offset + N, value: node.raw)
-    }
+    let node_off = offset + right_bit * N
+    work.write_word(offset: node_off, value: node.raw)
+    let sib_off = (offset + offset + N) - node_off
+    sibling.copy_to_memory(dest: work.ptr_at(offset: sib_off), len: N)
 }
 
 #[arithmetic(unchecked)]
@@ -562,27 +571,30 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
     domain: H,
     leaf: Digest<N>,
     leaf_index: u64,
-    signature: C,
+    signature: mut C,
 ) -> Digest<N>
     uses (work: mut WorkBuf)
 {
-    var sig = signature
-    var node = leaf
     var index = leaf_index
     #[unroll]
     for level in 1..(HEIGHT + 1) {
         let right_bit: usize = (index & 1).downcast_truncate()
-        index >>= 1
-        node = domain.node_hash(
-            height: level,
-            index,
-            node,
-            sibling: sig,
-            right_bit,
+        let node_off = H::PREFIX + right_bit * N
+        let node_raw = if level == 1 {
+            leaf.raw
+        } else {
+            work.keccak(len: H::NODE_INPUT_LEN)
+        }
+        work.write_word(offset: node_off, value: node_raw)
+        signature.copy_to_memory(
+            dest: work.ptr_at(offset: (H::PREFIX + H::PREFIX + N) - node_off),
+            len: N,
         )
-        sig = sig.advance(delta: N)
+        signature = signature.advance(delta: N)
+        index >>= 1
+        domain.write_node_adrs(height: level, index)
     }
-    node
+    Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
 }
 
 #[arithmetic(unchecked)]
@@ -601,9 +613,11 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     var level: usize = 1
     while level < limit {
         let right_bit: usize = (index & 1).downcast_truncate()
-        index >>= 1
-        node = domain.node_hash(height: level, index, node, sibling: signature, right_bit)
+        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: signature, right_bit)
         signature = signature.advance(delta: N)
+        index >>= 1
+        domain.write_node_adrs(height: level, index)
+        node = Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
         level += 1
     }
     node
