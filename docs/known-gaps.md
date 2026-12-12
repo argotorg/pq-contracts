@@ -41,5 +41,5 @@ Additions and corrections are welcome: see [Feedback](../README.md#feedback).
 
 ## Specification drift
 
-- **leanSPHINCS format.** Since 2026-12-11 ([EIPs#12912](https://github.com/ethereum/EIPs/pull/12912)) EIP-8141 specifies 36-byte public keys and 5,646-byte signatures, with `keccak256(publicKey)` as the claim key. An account must store that hash, not the public key. The accounts here store a 32-byte claim key and work unchanged when given the hash; the verifiers in [`verifiers/`](../verifiers/) still follow the earlier format.
+- **leanSPHINCS format.** Since 2026-12-11 ([EIPs#12912](https://github.com/ethereum/EIPs/pull/12912)) EIP-8141 specifies the 18-byte-node scheme of `ethereum/lean-sphincs` at `e03316d` (36-byte public keys, 5,646-byte signatures, `keccak256(publicKey)` as the claim key, and `msg || 0x00000000` as the signed 36-byte message). An account must store that hash, not the public key. The accounts here store a 32-byte claim key and work unchanged when given the hash, and [`verifiers/`](../verifiers/) implements both the 36-byte verifier and the 5,746-byte EIP-8141 protocol verifier interface in all three languages (the pre-2026-12-11 design is kept alongside it for benchmark comparison).
 - **Opcode numbers and verifier addresses** are test network assignments.

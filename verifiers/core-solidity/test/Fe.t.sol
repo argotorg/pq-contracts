@@ -109,7 +109,7 @@ contract FeSphincsV1FixedTest is VerifierVectors {
 
     function testSphincsV1FixedGas() public {
         measure(
-            deploySphincsV1(), vector(fixtureFunctions("sphincs_v1"), 0, false), "leanSPHINCS EIP-8141 fixed ABI gas"
+            deploySphincsV1(), vector(fixtureFunctions("sphincs_v1"), 0, false), "leanSPHINCS (pre-2026-12-11) fixed ABI gas"
         );
     }
 }

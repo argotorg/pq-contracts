@@ -36,7 +36,7 @@ A useful report has the source that was compiled, the exact command, the compile
 - The contracts were run on [fevm](https://github.com/fe-lang/fevm/pull/35), an EVM written in Fe that implements the test network's rules. In nine account scenarios every build behaves as the hand-written account of the test network's load generator does, each migrator disables the old key and keeps frame execution working, and each paymaster sponsors a transaction.
 - The post-quantum verifier in those runs is a stand-in. A larger third-party account compiled with each of the three compilers also ran on a local chain of the test network client, with real leanSPHINCS proofs (see [Known gaps](docs/known-gaps.md)). Nothing here has run on a live network, and admission by the public mempool is untested.
 - Both compiled paymasters read their own storage during validation, which the proposal allows only for its canonical paymaster.
-- The test network runs a newer leanSPHINCS format than the merged proposal text (see [Known gaps](docs/known-gaps.md#specification-drift)).
+- Opcode numbers and protocol verifier addresses are provisional devnet assignments (see [Known gaps](docs/known-gaps.md#specification-drift)).
 
 ## References
 

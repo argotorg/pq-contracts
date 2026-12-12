@@ -245,7 +245,7 @@ abstract contract SphincsV1Vectors is VerifierVectors {
     }
 
     function testSphincsV1Gas() public {
-        measure(deploySphincsV1(), vector(fixtureFunctions("sphincs_v1"), 0, false), "leanSPHINCS EIP-8141 gas");
+        measure(deploySphincsV1(), vector(fixtureFunctions("sphincs_v1"), 0, false), "leanSPHINCS (pre-2026-12-11) gas");
     }
 }
 
@@ -313,7 +313,7 @@ abstract contract SphincsV2Vectors is VerifierVectors {
     }
 
     function testSphincsV2Gas() public {
-        measure(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false), "leanSPHINCS newer design gas");
+        measure(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false), "leanSPHINCS (EIP-8141) gas");
     }
 }
 
@@ -492,7 +492,7 @@ abstract contract SphincsEip8141Vectors is VerifierVectors {
             retSize := returndatasize()
         }
         require(ok && retSize == 0, "protocol gas sample did not verify");
-        emit log_named_uint("leanSPHINCS EIP-8141 protocol verifier gas", used);
+        emit log_named_uint("leanSPHINCS (EIP-8141 protocol verifier) gas", used);
     }
 
     function sliceCopy(bytes memory value, uint256 length) private pure returns (bytes memory result) {

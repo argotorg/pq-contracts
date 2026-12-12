@@ -7,10 +7,10 @@ import * from HashSig;
 
 export { Eip8141, NewDesign, sphincsV1Address, sphincsV2Address };
 
-// EIP-8141 leanSPHINCS (n=16, 32-byte ADRS, k=24, a=10, w=2, T=128, heights=[8,8,10]).
+// Pre-2026-12-11 leanSPHINCS (n=16, 32-byte ADRS, k=24, a=10, w=2, T=128, heights=[8,8,10]).
 enum Eip8141 {}
 
-// Newer leanSPHINCS (n=18, 22-byte ADRSc, k=16, a=10, w=4, T=340, heights=[5,5,18]).
+// EIP-8141 leanSPHINCS at e03316d (n=18, 22-byte ADRSc, k=16, a=10, w=4, T=340, heights=[5,5,18]).
 enum NewDesign {}
 
 function sphincsV1Address(layer: word, tree: word, keypair: word, tag: word) returns (word) {

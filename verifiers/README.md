@@ -1,10 +1,10 @@
 # Signature verifiers
 
-Each implementation shares its Keccak, WOTS+C, and Merkle path code across the four schemes. The two leanSPHINCS designs use the same verifier with different parameter sets, and the 144-bit EIP-8483 leanXMSS profile sits alongside the 128-bit leanXMSS profile.
+Each implementation shares its Keccak, WOTS+C, and Merkle path code across the four schemes. The EIP-8141 leanSPHINCS design (`ethereum/lean-sphincs` at `e03316d`: 18-byte nodes, 36-byte public keys and messages, 5,646-byte signatures; `sphincs_v2` in Fe, `LeanSphincsV2` in Solidity and Core Solidity) is exposed both through the `verify(bytes,bytes,bytes)` comparison ABI and through the raw 5,746-byte EIP-8141 protocol verifier interface (`LeanSphincsEip8141`: `key || msg || pk || signature`, checking `key == keccak256(pk)`, signing `msg || 0x00000000`, returning empty on accept, reverting on reject). The earlier pre-2026-12-11 leanSPHINCS design (16-byte nodes, 32-byte key and message, 7,740-byte signature; `sphincs_v1` / `LeanSphincsV1`) is kept alongside it for benchmark comparison, and the 144-bit EIP-8483 leanXMSS profile sits alongside the 128-bit leanXMSS profile.
 
-Every implementation passes the reference vectors and the mutation sets. Gas and size per scheme and compiler are in [Benchmarks](../BENCHMARKS.md#signature-verifiers).
+Every implementation passes the reference vectors and mutation sets, including the `ethereum/lean-sphincs@e03316d` Solidity and Lean vectors, `leanEthereum/leanVM@bindings-v0.23.0-beta.3` known answers, and `tests-hegota-devnet@v0.1.0` protocol-verifier fixtures. Gas and size per scheme and compiler are in [Benchmarks](../BENCHMARKS.md#signature-verifiers).
 
-Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The reference uses its fixed-width key and message ABI. The variable-length verifiers also check short keys and messages.
+Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The upstream reference uses its fixed-width key and message ABI; the variable-length verifiers also check short keys and messages, and `LeanSphincsEip8141` checks the raw 5,746-byte protocol verifier framing.
 
 Run from the repository root with solc 0.8.33. For Core Solidity, set `SOLCORE_STD` to the compiler's standard-library directory.
 
@@ -17,9 +17,9 @@ verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifier
 forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 ```
 
-The Fe builds run in the same Foundry harness as the others, through the same `verify(bytes,bytes,bytes)` interface. The Fe and Core Solidity (Sonatina) builds share a backend. Both were built with Sonatina at `eeaf2fddca`, Fe at `897b3418a7`.
+The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` fallback. The Fe and Core Solidity (Sonatina) builds share a backend.
 
-A differential fuzz suite feeds the same inputs to every build of each scheme and requires identical results. After building the bytecode above:
+A differential fuzz suite feeds the same inputs to every build of each scheme (including `LeanSphincsEip8141`) and requires identical results. After building the bytecode above:
 
 ```sh
 forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv

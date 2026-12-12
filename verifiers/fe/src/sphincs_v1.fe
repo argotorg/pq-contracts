@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The leanSPHINCS parameter set and wire format pinned by EIP-8141.
+//! Pre-2026-12-11 leanSPHINCS parameter set (16-byte nodes, 7,740-byte signatures).
 
 use core::MemSpan
 use ingot::lean_sphincs::{self, SphincsParams}
