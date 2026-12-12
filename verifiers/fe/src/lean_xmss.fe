@@ -15,7 +15,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold,
+    merkle_fold_const,
     permutations,
     read_cursor_digest,
     read_slice_digest,
@@ -125,16 +125,12 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
 }
 
 impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
+    const PREFIX: usize = X::PREFIX_LEN
+    const NODE_INPUT_LEN: usize = X::STEP_INPUT_LEN
+
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn node_hash(
-        self,
-        height: usize,
-        index: u64,
-        node: Digest<X::Wots::N>,
-        sibling: Digest<X::Wots::N>,
-        right_child: bool,
-    ) -> Digest<X::Wots::N>
+    fn write_node_adrs(self, height: usize, index: u64)
         uses (work: mut WorkBuf)
     {
         // Spec §A.4: work[N..PREFIX_LEN] is pre-seeded with NODE_TAG (tag 3 at byte 7,
@@ -145,8 +141,6 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
         work.write_byte(offset: X::Wots::N + 2, value: (idx32 >> 16).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 3, value: (idx32 >> 24).downcast_truncate())
         work.write_byte(offset: X::Wots::N + 4, value: height.downcast_truncate())
-        write_ordered_pair<X::Wots::N>(offset: X::PREFIX_LEN, node, sibling, right_child)
-        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
 
@@ -200,23 +194,22 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCurs
     work.write_word(offset: X::Wots::N, value: leaf_index_le | CHAIN_TAG)
     let domain = Domain<X> {}
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>, S>(
+        wots_complete<X::Wots, Domain<X>, S, X::PREFIX_LEN>(
             digest,
-            signature: mut cursor,
+            signature: cursor,
             domain,
-            compression_offset: X::PREFIX_LEN,
         )
     }
     let Option::Some(leaf) = leaf_opt else { return false }
+    cursor = cursor.advance(delta: X::Wots::CHAINS * X::Wots::N)
 
     // Pre-seed the Merkle node address template once (byte 7 = NODE, rest zero).
     work.write_word(offset: X::Wots::N, value: NODE_TAG)
     with (WorkBuf = mut work) {
-        merkle_fold<X::Wots::N, Domain<X>, S>(
+        merkle_fold_const<X::Wots::N, X::HEIGHT, Domain<X>, S>(
             domain,
             leaf,
             leaf_index,
-            height: X::HEIGHT,
             signature: mut cursor,
         )
     } == root

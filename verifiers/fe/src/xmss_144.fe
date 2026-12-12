@@ -15,7 +15,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold,
+    merkle_fold_const,
     permutations,
     read_cursor_digest,
     read_slice_digest,
@@ -97,7 +97,9 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
-struct Domain<X: Xmss144Params> {}
+struct Domain<X: Xmss144Params> {
+    adrs_word_base: u256,
+}
 
 impl<X: Xmss144Params> Copy for Domain<X> {}
 
@@ -129,23 +131,18 @@ impl<X: Xmss144Params> ChainStep<X::Wots::N> for Domain<X> {
 }
 
 impl<X: Xmss144Params> NodeStep<X::Wots::N> for Domain<X> {
+    const PREFIX: usize = X::PREFIX_LEN
+    const NODE_INPUT_LEN: usize = X::NODE_INPUT_LEN
+
     #[arithmetic(unchecked)]
     #[inline(always)]
-    fn node_hash(
-        self,
-        height: usize,
-        index: u64,
-        node: Digest<X::Wots::N>,
-        sibling: Digest<X::Wots::N>,
-        right_child: bool,
-    ) -> Digest<X::Wots::N>
+    fn write_node_adrs(self, height: usize, index: u64)
         uses (work: mut WorkBuf)
     {
-        // `height <= 32` sits in the low byte of word2 (`35`), and BE32(index) at word3 (`36..40`).
-        work.write_byte(offset: X::PREFIX_LEN - 5, value: height.downcast_truncate())
-        work.write_word(offset: X::PREFIX_LEN - 4, value: (index as u256) << 224)
-        write_ordered_pair<X::Wots::N>(offset: X::PREFIX_LEN, node, sibling, right_child)
-        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::NODE_INPUT_LEN))
+        work.write_word(
+            offset: X::PREFIX_LEN - 32,
+            value: self.adrs_word_base | ((height as u256) << 32) | (index as u256),
+        )
     }
 }
 
@@ -199,25 +196,24 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: ByteC
     // Restore P at offset 0 of work after H_msg and pre-seed the invariant WOTS chain prefix.
     work.write_digest(offset: 0, value: seed)
     work.write_word(offset: X::Wots::N, value: adrs_base(typ: ADRS_CHAIN, keypair: leaf_index))
-    let domain = Domain<X> {}
+    let seed_tail = (seed.raw >> ((32 - X::Wots::N) * 8) as u256) << (X::ADDRESS_LEN * 8) as u256
+    let tree_adrs_word = seed_tail | (adrs_base(typ: ADRS_TREE, keypair: 0) >> ((32 - X::ADDRESS_LEN) * 8) as u256)
+    let domain = Domain<X> { adrs_word_base: tree_adrs_word }
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>, S>(
+        wots_complete<X::Wots, Domain<X>, S, X::PREFIX_LEN>(
             digest,
-            signature: mut cursor,
+            signature: cursor,
             domain,
-            compression_offset: X::PREFIX_LEN,
         )
     }
     let Option::Some(leaf) = leaf_opt else { return false }
+    cursor = cursor.advance(delta: X::Wots::CHAINS * X::Wots::N)
 
-    // Pre-seed the Merkle node address template once (typ = 2, keypair = 0).
-    work.write_word(offset: X::Wots::N, value: adrs_base(typ: ADRS_TREE, keypair: 0))
     with (WorkBuf = mut work) {
-        merkle_fold<X::Wots::N, Domain<X>, S>(
+        merkle_fold_const<X::Wots::N, X::HEIGHT, Domain<X>, S>(
             domain,
             leaf,
             leaf_index: leaf_index as u64,
-            height: X::HEIGHT,
             signature: mut cursor,
         )
     } == root
