@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use core::{Copy, MemBuffer, MemSpan, Option}
 use ingot::primitives::{
+    ByteCursor,
     ChainStep,
     Digest,
     LeafBuf,
@@ -47,13 +48,13 @@ impl ChainStep<16> for TestDomain {
 }
 
 impl NodeStep<16> for TestDomain {
-    fn node_hash(
+    fn node_hash<C: ByteCursor>(
         self,
         height: usize,
         index: u64,
         node: Digest<16>,
-        sibling: Digest<16>,
-        right_child: bool,
+        sibling: C,
+        right_bit: usize,
     ) -> Digest<16>
         uses (work: mut WorkBuf)
     {
@@ -66,7 +67,7 @@ impl NodeStep<16> for TestDomain {
                 low: index.downcast_unchecked(),
             ),
         )
-        write_ordered_pair<16>(offset: 32, node, sibling, right_child)
+        write_ordered_pair<16, C>(offset: 32, node, sibling, right_bit)
         Digest<16>::from_raw(raw: work.keccak(len: 64))
     }
 }
@@ -115,23 +116,22 @@ fn hashsig_primitives_match_spec_preimages() {
     // Digits 3 and 1. Only the second chain moves, through positions 1 and 2.
     var cursor = MemCursor::from_span(span: input.span())
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemCursor>(
+        wots_complete<MiniWots, TestDomain, MemCursor, 32>(
             digest: Digest<16>::from_raw(raw: 0xd0 << 248),
-            signature: mut cursor,
+            signature: cursor,
             domain,
-            compression_offset: 32,
         )
     }
     let Option::Some(leaf) = leaf_opt else { core::panic() }
+    cursor = cursor.advance(delta: MiniWots::CHAINS * MiniWots::N)
     core::assert(leaf.to_word() == 0x845a017a1f89c4c90a30d9cd6cbfedbf << 128)
 
     var bad_cursor = MemCursor::from_span(span: input.span())
     let bad_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemCursor>(
+        wots_complete<MiniWots, TestDomain, MemCursor, 32>(
             digest: Digest<16>::from_raw(raw: 0xc0 << 248),
-            signature: mut bad_cursor,
+            signature: bad_cursor,
             domain,
-            compression_offset: 32,
         )
     }
     let Option::None = bad_opt else { core::panic() }
