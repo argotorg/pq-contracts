@@ -26,7 +26,6 @@ In classic Solidity the same instructions are also Yul builtins under their lowe
 | --- | --- | --- | --- |
 | Entry point: the caller of DEFAULT, VERIFY and PROOF frames | `0xaa` | `ENTRY_POINT` | `entryPoint()` |
 | secp256k1 verifier | `0x81a1` | `SECP256K1_VERIFIER` | `secp256k1Verifier()` |
-| P-256 verifier | `0x81a2` | `P256_VERIFIER` | `p256Verifier()` |
 | leanSPHINCS verifier | `0x81a3` | `LEANSPHINCS_VERIFIER` | `leanSphincsVerifier()` |
 | Scope: payment | `1` | `Grant::payment()` | `approvePayment()` |
 | Scope: execution | `2` | `Grant::execution()` | `approveExecution()` |
@@ -35,7 +34,7 @@ In classic Solidity the same instructions are also Yul builtins under their lowe
 
 Classic Solidity has no named constants for these yet; contracts declare their own (see [`account/solidity/LeanAccount.sol`](../account/solidity/LeanAccount.sol)).
 
-The verifier addresses are test network assignments, not final.
+The verifier addresses are test network assignments, not final. The proposal no longer has a P-256 verifier at `0x81a2`; the constants `P256_VERIFIER` (Fe) and `p256Verifier()` (Core Solidity) remain on the draft branches until they are updated.
 
 ## Typed layers
 

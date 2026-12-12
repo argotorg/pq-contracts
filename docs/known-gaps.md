@@ -41,5 +41,5 @@ Additions and corrections are welcome: see [Feedback](../README.md#feedback).
 
 ## Specification drift
 
-- **leanSPHINCS format.** The test network client runs a newer leanSPHINCS than the merged EIP-8141 text: 36-byte public keys and 5,646-byte signatures, with `keccak256(publicKey)` as the claim key. A change that brings the proposal in line is open ([EIPs#12912](https://github.com/ethereum/EIPs/pull/12912)). An account that stores a 32-byte claim key is unaffected; the verifiers in [`verifiers/`](../verifiers/) follow the earlier format.
+- **leanSPHINCS format.** Since 2026-12-11 ([EIPs#12912](https://github.com/ethereum/EIPs/pull/12912)) EIP-8141 specifies 36-byte public keys and 5,646-byte signatures, with `keccak256(publicKey)` as the claim key. An account must store that hash, not the public key. The accounts here store a 32-byte claim key and work unchanged when given the hash; the verifiers in [`verifiers/`](../verifiers/) still follow the earlier format.
 - **Opcode numbers and verifier addresses** are test network assignments.
