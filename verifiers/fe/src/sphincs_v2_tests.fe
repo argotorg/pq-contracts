@@ -5,8 +5,9 @@ use ingot::sphincs_v2::{Parameters, verify}
 use ingot::sphincs_v2_vectors::{SPHINCS_V2_CASES, sphincs_v2_case}
 
 const SOLIDITY_ACCEPTS: usize = 4
-const LEAN_STANDARD: usize = 25
-const LEAN_HIGH_INDEX: usize = 26
+const LEAN_STANDARD: usize = 35
+const LEAN_HIGH_INDEX: usize = 36
+const LEANVM_KNOWN_ANSWER: usize = 39
 
 #[test]
 fn sphincs_v2_matches_all_known_answers() {
@@ -24,7 +25,7 @@ fn sphincs_v2_matches_all_known_answers() {
         core::assert(verify(public_key, message, signature) == expected)
         if expected { accepted += 1 } else { rejected += 1 }
     }
-    core::assert(accepted == 6 && rejected == 23)
+    core::assert(accepted == 17 && rejected == 38)
 
     for index in 0..SOLIDITY_ACCEPTS {
         let (key_bytes, message_bytes, sig_bytes, _) = sphincs_v2_case(index)
@@ -49,6 +50,57 @@ fn sphincs_v2_matches_all_known_answers() {
         message: message_bytes.span(),
         signature: sig_bytes.span(),
     )
+
+    // Replay the 15 single-bit-flip rejection positions of leanVM known_answer_rejects.hex.
+    let (lv_key_bytes, lv_msg_bytes, lv_sig_bytes, _) = sphincs_v2_case(index: LEANVM_KNOWN_ANSWER)
+    let lv_key = lv_key_bytes.span()
+    let lv_msg = lv_msg_bytes.span()
+    let lv_sig = lv_sig_bytes.span()
+    var lv_key_mut = MemBuffer::try_from_span(lv_key).unwrap()
+    lv_key_mut[0] ^= 1
+    core::assert(!verify(public_key: lv_key_mut.span(), message: lv_msg, signature: lv_sig))
+    lv_key_mut[0] ^= 1
+    lv_key_mut[Parameters::N] ^= 1
+    core::assert(!verify(public_key: lv_key_mut.span(), message: lv_msg, signature: lv_sig))
+    var lv_msg_mut = MemBuffer::try_from_span(lv_msg).unwrap()
+    lv_msg_mut[0] ^= 1
+    core::assert(!verify(public_key: lv_key, message: lv_msg_mut.span(), signature: lv_sig))
+    var lv_sig_mut = MemBuffer::try_from_span(lv_sig).unwrap()
+    reject_signature_flip(public_key: lv_key, message: lv_msg, signature: mut lv_sig_mut, index: 0, mask: 1)
+    reject_signature_flip(public_key: lv_key, message: lv_msg, signature: mut lv_sig_mut, index: Parameters::N, mask: 1)
+    reject_signature_flip(
+        public_key: lv_key,
+        message: lv_msg,
+        signature: mut lv_sig_mut,
+        index: Parameters::LAYERS_OFFSET - 1,
+        mask: 1,
+    )
+    var lv_off = Parameters::LAYERS_OFFSET
+    for layer in 0..Parameters::LAYERS {
+        let end = lv_off + Parameters::WOTS_LEN + Parameters::LAYER_HEIGHTS[layer] * Parameters::N
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: lv_off + Parameters::COUNTER_LEN - 1,
+            mask: 1,
+        )
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: lv_off + Parameters::WOTS_LEN - 1,
+            mask: 1,
+        )
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: end - 1,
+            mask: 1,
+        )
+        lv_off = end
+    }
 }
 
 fn check_mutations(public_key: MemSpan, message: MemSpan, signature: MemSpan) {

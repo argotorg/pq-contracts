@@ -254,8 +254,8 @@ abstract contract SphincsV2Vectors is VerifierVectors {
 
     function testSphincsV2KnownAnswers() public {
         string[] memory fixtures = fixtureFunctions("sphincs_v2");
-        require(fixtures.length == 31, "unexpected v2 fixture count");
-        require(replay(deploySphincsV2(), fixtures, 29, false) == 6, "wrong acceptance count");
+        require(fixtures.length == 57, "unexpected v2 fixture count");
+        require(replay(deploySphincsV2(), fixtures, 55, false) == 17, "wrong acceptance count");
     }
 
     function testSphincsV2Mutations0() public {
@@ -301,15 +301,15 @@ abstract contract SphincsV2Vectors is VerifierVectors {
     function testSphincsV2LeanMutations() public {
         address target = deploySphincsV2();
         string[] memory fixtures = fixtureFunctions("sphincs_v2");
-        Vector memory standard = vector(fixtures, 25, false);
+        Vector memory standard = vector(fixtures, 35, false);
         bytes memory reversed = new bytes(standard.message.length);
         for (uint256 i; i < reversed.length; ++i) {
             reversed[i] = standard.message[reversed.length - 1 - i];
         }
-        expect(target, Vector(standard.key, reversed, standard.signature, false), "v2 reversed message", 25);
+        expect(target, Vector(standard.key, reversed, standard.signature, false), "v2 reversed message", 35);
         standard.accepted = false;
         rejectFlip(target, standard, standard.signature, standard.signature.length - 1, 0, "v2 last path byte");
-        badLengths(target, vector(fixtures, 26, false), true);
+        badLengths(target, vector(fixtures, 36, false), true);
     }
 
     function testSphincsV2Gas() public {

@@ -93,7 +93,7 @@ contract DifferentialFuzzTest is VerifierVectors {
         }
 
         string[] memory v2Fixtures = fixtureFunctions("sphincs_v2");
-        for (uint256 i; i < 29; ++i) {
+        for (uint256 i; i < 55; ++i) {
             Vector memory item = vector(v2Fixtures, i, false);
             v2All.push(item);
             if (item.accepted) v2Valid.push(item);
