@@ -34,7 +34,7 @@ In classic Solidity the same instructions are also Yul builtins under their lowe
 
 Classic Solidity has no named constants for these yet; contracts declare their own (see [`account/solidity/LeanAccount.sol`](../account/solidity/LeanAccount.sol)).
 
-The verifier addresses are test network assignments, not final. The proposal no longer has a P-256 verifier at `0x81a2`; the constants `P256_VERIFIER` (Fe) and `p256Verifier()` (Core Solidity) remain on the draft branches until they are updated.
+The verifier addresses are test network assignments, not final. The proposal no longer has a P-256 verifier at `0x81a2`, and the draft branches no longer define a constant for it.
 
 ## Typed layers
 
