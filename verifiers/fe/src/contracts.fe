@@ -289,10 +289,21 @@ pub contract LeanSphincsV1BytesVerifier {
     }
 }
 
+const CANONICAL_VERIFY_BYTES_SIG_START: u256 = 0x144
+
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            sphincs_v2::verify_slices(public_key: key, message, signature)
+            sphincs_v2::verify_slices_with_canonical(
+                public_key: key,
+                message,
+                is_canonical: signature.start == CANONICAL_VERIFY_BYTES_SIG_START,
+                canonical_signature: CalldataBytes {
+                    start: CANONICAL_VERIFY_BYTES_SIG_START,
+                    len: signature.len,
+                },
+                dynamic_signature: signature,
+            )
         }
     }
 }

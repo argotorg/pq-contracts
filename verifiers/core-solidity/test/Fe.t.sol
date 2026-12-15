@@ -44,6 +44,31 @@ contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
     }
+
+    function testSphincsV2BytesNonCanonicalOffset() public {
+        address target = deploySphincsV2();
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        // Non-canonical ABI layout: insert an extra 32-byte gap before `signature` (offset 0x160 instead of 0x140).
+        bytes memory nonCanonical = bytes.concat(
+            bytes4(keccak256("verify(bytes,bytes,bytes)")),
+            abi.encode(uint256(0x60), uint256(0xc0), uint256(0x140)),
+            abi.encode(item.key.length),
+            item.key,
+            new bytes(32 - (item.key.length % 32)),
+            abi.encode(item.message.length),
+            item.message,
+            new bytes(32 - (item.message.length % 32)),
+            bytes32(uint256(0xdeadbeef)),
+            abi.encode(item.signature.length),
+            item.signature
+        );
+        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical bytes valid signature rejected");
+
+        nonCanonical[nonCanonical.length - 1] ^= 0x01;
+        (ok, ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical bytes mutated signature accepted");
+    }
 }
 
 contract FeSphincsEip8141Test is SphincsEip8141Vectors {
