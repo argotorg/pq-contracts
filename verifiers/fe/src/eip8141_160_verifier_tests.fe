@@ -40,7 +40,7 @@ fn build_protocol_input(pk: MemSpan, msg40: MemSpan, sig: MemSpan) -> MemBuffer 
 }
 
 #[test]
-fn sphincs_160_eip8141_protocol_verifier_cases() {
+fn sphincs_160_protocol_verifier_cases() {
     // Valid EIP-8141 sphincs-160 cases (standard, distinct 4-byte counter, second counter, top leaf 0xfffff).
     for idx in EIP8141_VALID..(EIP8141_TOP_LEAF_FFFFF + 1) {
         let (pk_b, msg_b, sig_b, expected) = sphincs_160_case(index: idx)

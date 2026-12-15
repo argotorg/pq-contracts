@@ -4,9 +4,9 @@ Each implementation shares its Keccak, WOTS+C, and Merkle path code across the f
 
 Every implementation passes the reference vectors and mutation sets, including the `ethereum/lean-sphincs@e03316d` Solidity and Lean vectors, `leanEthereum/leanVM@bindings-v0.23.0-beta.3` known answers, `tests-hegota-devnet@v0.1.0` protocol-verifier fixtures, and the `ethereum/lean-sphincs@b8baf1b` (`sphincs-160`) Solidity (37 Python), Lean (4 Spec), and 9 EIP-8141 32-byte-message protocol fixtures. Gas and size per scheme and compiler are in [Benchmarks](../BENCHMARKS.md#signature-verifiers).
 
-Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The upstream reference uses its fixed-width key and message ABI; the variable-length verifiers also check short keys and messages, and `LeanSphincsEip8141` checks the raw 5,746-byte protocol verifier framing.
+Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The upstream reference uses its fixed-width key and message ABI; the variable-length verifiers also check short keys and messages, and the two protocol verifiers check their respective 5,746-byte and 6,876-byte frames.
 
-Run from the repository root with solc 0.8.33. For Core Solidity, set `SOLCORE_STD` to the compiler's standard-library directory.
+Run from the repository root with `solc 0.8.39` (required by the unmodified `reference/sphincs-160/LeanSphincs.sol` pragma). For Core Solidity, set `SOLCORE_STD` to the compiler's standard-library directory.
 
 ```sh
 forge test --root verifiers/solidity --use "$(command -v solc)" -vv
@@ -17,26 +17,26 @@ verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifier
 forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 ```
 
-For a Sonatina build that favors execution gas over deployment size, rebuild only the Core Solidity protocol verifier with a compiler that supports `--optimize-runs`.
+To favor execution gas over deployment size, rebuild both Core Solidity protocol verifiers with a Sonatina compiler that supports `--optimize-runs`.
 
 ```sh
-SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincsEip8141
-forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract SonatinaSphincsEip8141Test -vv
+SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincsEip8141 LeanSphincs160Eip8141
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract 'SonatinaSphincs(160)?Eip8141Test' -vv
 ```
 
-The default is `-O 2`. The gas test reports the first valid fixture and the most expensive of the four valid fixtures. Both measure a warm call. A frame transaction also pays for the rest of verification.
+The default is `-O 2`. Both protocol gas tests measure a warm call on the first valid fixture. The 144-bit test also reports the most expensive of its four valid fixtures. A frame transaction also pays for the rest of verification.
 
-The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` fallback. The Fe and Core Solidity (Sonatina) builds share a backend.
+The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` and 6,876-byte `LeanSphincs160Eip8141` fallbacks. The Fe and Core Solidity (Sonatina) builds share a backend.
 
 Run the native Fe tests in groups. Linking every fixture into one optimized test program can exceed the 16-bit jump table offset limit.
 
 ```sh
-for group in xmss_ sphincs_v1 sphincs_v2 sphincs_eip8141 hashsig_; do
+for group in xmss_ sphincs_v1 sphincs_v2 sphincs_eip8141 sphincs_160 hashsig_; do
     fe test -O 2 --filter "$group" verifiers/fe || exit 1
 done
 ```
 
-A differential fuzz suite feeds the same inputs to every build of each scheme (including `LeanSphincsEip8141`) and requires identical results. After building the bytecode above:
+A differential fuzz suite feeds the same inputs to every build of each scheme (including both protocol verifiers) and requires identical results. After building the bytecode above:
 
 ```sh
 forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv
