@@ -4,7 +4,6 @@ use ingot::lean_sphincs::SphincsParams
 use ingot::sphincs_v2::{Parameters, verify}
 use ingot::sphincs_v2_vectors::{SPHINCS_V2_CASES, sphincs_v2_case}
 
-const SOLIDITY_ACCEPTS: usize = 4
 const LEAN_STANDARD: usize = 35
 const LEAN_HIGH_INDEX: usize = 36
 const LEANVM_KNOWN_ANSWER: usize = 39
@@ -27,14 +26,6 @@ fn sphincs_v2_matches_all_known_answers() {
     }
     core::assert(accepted == 17 && rejected == 38)
 
-    for index in 0..SOLIDITY_ACCEPTS {
-        let (key_bytes, message_bytes, sig_bytes, _) = sphincs_v2_case(index)
-        check_mutations(
-            public_key: key_bytes.span(),
-            message: message_bytes.span(),
-            signature: sig_bytes.span(),
-        )
-    }
     let (key_bytes, message_bytes, sig_bytes, _) = sphincs_v2_case(index: LEAN_STANDARD)
     let public_key = key_bytes.span()
     let message = message_bytes.span()
@@ -103,7 +94,87 @@ fn sphincs_v2_matches_all_known_answers() {
     }
 }
 
-fn check_mutations(public_key: MemSpan, message: MemSpan, signature: MemSpan) {
+// The runner meters the entire test transaction, including memory growth
+// across calls. Partition each signature into three contiguous ranges.
+#[test]
+fn sphincs_v2_mutations_0_0() {
+    check_vector_mutations(index: 0, part: 0)
+}
+
+#[test]
+fn sphincs_v2_mutations_0_1() {
+    check_vector_mutations(index: 0, part: 1)
+}
+
+#[test]
+fn sphincs_v2_mutations_0_2() {
+    check_vector_mutations(index: 0, part: 2)
+}
+
+#[test]
+fn sphincs_v2_mutations_1_0() {
+    check_vector_mutations(index: 1, part: 0)
+}
+
+#[test]
+fn sphincs_v2_mutations_1_1() {
+    check_vector_mutations(index: 1, part: 1)
+}
+
+#[test]
+fn sphincs_v2_mutations_1_2() {
+    check_vector_mutations(index: 1, part: 2)
+}
+
+#[test]
+fn sphincs_v2_mutations_2_0() {
+    check_vector_mutations(index: 2, part: 0)
+}
+
+#[test]
+fn sphincs_v2_mutations_2_1() {
+    check_vector_mutations(index: 2, part: 1)
+}
+
+#[test]
+fn sphincs_v2_mutations_2_2() {
+    check_vector_mutations(index: 2, part: 2)
+}
+
+#[test]
+fn sphincs_v2_mutations_3_0() {
+    check_vector_mutations(index: 3, part: 0)
+}
+
+#[test]
+fn sphincs_v2_mutations_3_1() {
+    check_vector_mutations(index: 3, part: 1)
+}
+
+#[test]
+fn sphincs_v2_mutations_3_2() {
+    check_vector_mutations(index: 3, part: 2)
+}
+
+fn check_vector_mutations(index: usize, part: usize) {
+    let (key_bytes, message_bytes, sig_bytes, _) = sphincs_v2_case(index)
+    let public_key = key_bytes.span()
+    let message = message_bytes.span()
+    let signature = sig_bytes.span()
+    var changed = MemBuffer::try_from_span(signature).unwrap()
+    let start = signature.len() * part / 3
+    let end = signature.len() * (part + 1) / 3
+    for index in start..end {
+        let shift: u8 = (index % 8).downcast_unchecked()
+        let mask: u8 = 1 << shift
+        reject_signature_flip(public_key, message, signature: mut changed, index, mask)
+    }
+    if part == 0 {
+        check_other_mutations(public_key, message, signature)
+    }
+}
+
+fn check_other_mutations(public_key: MemSpan, message: MemSpan, signature: MemSpan) {
     var changed_key = MemBuffer::try_from_span(public_key).unwrap()
     var changed_message = MemBuffer::try_from_span(message).unwrap()
     for index in 0..public_key.len() {
@@ -126,11 +197,6 @@ fn check_mutations(public_key: MemSpan, message: MemSpan, signature: MemSpan) {
     }
 
     var changed = MemBuffer::try_from_span(signature).unwrap()
-    for index in 0..signature.len() {
-        let shift: u8 = (index % 8).downcast_unchecked()
-        let mask: u8 = 1 << shift
-        reject_signature_flip(public_key, message, signature: mut changed, index, mask)
-    }
 
     var offset = Parameters::LAYERS_OFFSET
     for layer in 0..Parameters::LAYERS {
