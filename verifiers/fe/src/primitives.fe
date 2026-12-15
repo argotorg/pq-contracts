@@ -336,6 +336,15 @@ pub(ingot) trait WotsParams {
     const CHAINS: usize = (8 * Self::N) / Self::DIGIT_BITS
     const MAX_DIGIT: usize = (1 << Self::DIGIT_BITS) - 1
     const CHAIN_STEPS: usize = Self::CHAINS * Self::MAX_DIGIT - Self::TARGET_SUM
+    // Stage small WOTS signatures into `LeafBuf` with a single bulk CALLDATACOPY
+    // so per-chain reads use constant-offset MLOADs while staying inside the
+    // 2,048-byte static arena budget.
+    const BULK_STAGE_SIG: bool = Self::CHAINS * Self::N <= 800
+    const SIG_STAGING_EXTRA: usize = if Self::BULK_STAGE_SIG {
+        32 + Self::CHAINS * Self::N
+    } else {
+        0
+    }
 
     // CTFE SWAR constants for branchless digit summation and ordering.
     const SHIFT_DOWN: u256 = ((32 - Self::N) * 8) as u256
@@ -587,13 +596,14 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    if W::CHAINS * W::N <= 700 && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
+    if W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
         let (total, hi, lo) = wots_nibble_sum_and_words<W>(digest)
         if total != W::TARGET_SUM {
             return Option::None
         }
         var comp = compression.cursor(offset: COMPRESSION_OFFSET)
         let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
+        compression.write_word(offset: sig_off + W::CHAINS * W::N, value: 0)
         signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
         #[unroll]
         for chain in 0..W::CHAINS {
@@ -618,8 +628,9 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
     let top_shift = (256 - W::DIGIT_BITS) as u256
     let step_shift = W::DIGIT_BITS as u256
-    if W::CHAINS * W::N <= 700 {
+    if W::BULK_STAGE_SIG {
         let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
+        compression.write_word(offset: sig_off + W::CHAINS * W::N, value: 0)
         signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
         #[unroll]
         for chain in 0..W::CHAINS {
@@ -696,6 +707,9 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
 ) -> Digest<N>
     uses (work: mut WorkBuf)
 {
+    if HEIGHT == 0 {
+        return leaf
+    }
     var index = leaf_index
     #[unroll]
     for level in 1..(HEIGHT + 1) {

@@ -113,11 +113,7 @@ pub(ingot) trait SphincsParams {
         a: Self::H_MSG_INPUT_LEN,
         b: max(a: Self::TWO_NODE_INPUT, b: Self::ENCODING_INPUT),
     )
-    const WOTS_SIG_SCRATCH: usize = if Self::Wots::CHAINS * Self::Wots::N <= 700 {
-        32 + Self::Wots::CHAINS * Self::Wots::N
-    } else {
-        0
-    }
+    const WOTS_SIG_SCRATCH: usize = Self::Wots::SIG_STAGING_EXTRA
     const COMPRESSION_CAPACITY: usize = max(
         a: Self::WOTS_PK_INPUT + Self::WOTS_SIG_SCRATCH,
         b: Self::FORS_ROOTS_INPUT,
