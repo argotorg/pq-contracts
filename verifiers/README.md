@@ -28,6 +28,14 @@ The default is `-O 2`. The gas test reports the first valid fixture and the most
 
 The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` fallback. The Fe and Core Solidity (Sonatina) builds share a backend.
 
+Run the native Fe tests in groups. Linking every fixture into one optimized test program can exceed the 16-bit jump table offset limit.
+
+```sh
+for group in xmss_ sphincs_v1 sphincs_v2 sphincs_eip8141 hashsig_; do
+    fe test -O 2 --filter "$group" verifiers/fe || exit 1
+done
+```
+
 A differential fuzz suite feeds the same inputs to every build of each scheme (including `LeanSphincsEip8141`) and requires identical results. After building the bytecode above:
 
 ```sh
