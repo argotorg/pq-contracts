@@ -48,7 +48,7 @@ contract FeSphincsV2Test is SphincsV2Vectors {
     function testSphincsV2BytesNonCanonicalOffset() public {
         address target = deploySphincsV2();
         Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
-        // Non-canonical ABI layout: insert an extra 32-byte gap before `signature` (offset 0x160 instead of 0x140).
+        // Non-canonical ABI layout: insert an extra 32-byte gap before `signature` (offset 0x140 instead of 0x120; payload start 0x164 instead of 0x144).
         bytes memory nonCanonical = bytes.concat(
             bytes4(keccak256("verify(bytes,bytes,bytes)")),
             abi.encode(uint256(0x60), uint256(0xc0), uint256(0x140)),
