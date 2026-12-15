@@ -126,10 +126,11 @@ Compiled results for each contract are checked in under its `build/` folder. Wit
 
 ## 4. Run
 
-Anvil, revm and `fe test` do not implement frame transactions. Two things do:
+Anvil, revm and `fe test` do not implement frame transactions. The following environments were used to test them.
 
 - [fevm](https://github.com/fe-lang/fevm), an EVM written in Fe, with `--fork bogota`. The contracts here were tested on it.
 - [ethrex](https://github.com/lambdaclass/ethrex) on its `hegota-devnet-0` branch, as a one-node local chain: `ethrex --dev --network fixtures/genesis/l1-hegota.json`. The third-party project [pq-frames](https://github.com/rahul-kothari/pq-frames) has a TypeScript library that encodes and signs frame transactions and a leanSPHINCS signer.
+- The public `hegota-devnet-0` network. See [transaction receipts](../BENCHMARKS.md#public-devnet-admission) for the deployed contract verifiers.
 
 A frame transaction for the lean account has three frames: a PROOF frame to the leanSPHINCS verifier (`0x81a3`), a VERIFY frame to the account, and a SENDER frame with the call to make. The [account README](../account/README.md) describes the self-paid and sponsored shapes.
 

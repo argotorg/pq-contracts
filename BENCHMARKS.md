@@ -59,3 +59,20 @@ The `leanSPHINCS (EIP-8141)` row is the 18-byte-node scheme of `ethereum/lean-sp
 The SSA-CFG column is the same Solidity source compiled with `--experimental --via-ssa-cfg --optimize` by a development build of solc (0.9.1-develop), which is the only place that code generator exists. That build's ordinary IR pipeline gives 42,871, 202,684 and 200,611 gas for leanXMSS, pre-2026-12-11 leanSPHINCS, and EIP-8141 leanSPHINCS. Both classic Solidity columns use `--optimize-runs 1000000`; `999999999` produces the same code. At solc's default of 200 that compiler gives 42,040, 208,338 and 202,617 gas through the IR pipeline and 65,633, 264,958 and 307,837 with SSA-CFG, in 1,244, 1,764 and 1,854 bytes and 1,789, 2,299 and 2,379 bytes. The 144-bit leanXMSS profile and the EIP-8141 protocol verifier row were not built with the 0.9.1-develop SSA-CFG compiler; the upstream unrolled leanXMSS library (`ethereum/leanxmss-evm-verifier` at `b7378cb`) targets solc 0.8.38 and is not compiled in this solc 0.8.33 tree.
 
 The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). The Fe build used Fe `c7fbe1ce5c` with the Sonatina pin from `47aeed238d`. Core Solidity used Solcore `74d032d3`. Both Sonatina builds used `53cafc46`. Fe used `-O 2` for every verifier. Core Solidity used `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
+
+## Public devnet admission
+
+On 15 December 2026, each build of `LeanSphincsEip8141` was deployed on `hegota-devnet-0` (chain ID 705632405). The initial transactions requested 90,000 gas for a PROOF frame targeting the deployed verifier and 10,000 gas for the account's VERIFY frame. The account checked the claim against the transaction signature hash before approving a transfer in the SENDER frame.
+
+| Verifier | Warm call gas | Public RPC result |
+| --- | ---: | --- |
+| Fe | 69,784 | [Mined in block 6,127](https://dora.hegota-devnet-0.ethpandaops.io/tx/0x1154f2a7c22f11a6ff2df95a2e9b8801bfad971020eaeadc1ce805fb6356610f) |
+| Core Solidity (Sonatina) | 88,905 | [Mined in block 6,153](https://dora.hegota-devnet-0.ethpandaops.io/tx/0x61317ca565d78845e2e1dde04847af733d53d3013be9ed55f0744a46272f44f4) on retry with 95,000 gas for PROOF and 5,000 for VERIFY |
+| Core Solidity (Yul) | 117,625 | No receipt within 180 seconds |
+| Classic Solidity (via IR) | 204,109 | No receipt within 180 seconds |
+
+Both mined transactions completed all three frames and transferred the expected amount. Their receipts report the full PROOF limits of 90,000 and 95,000 gas respectively, plus 298 gas for VERIFY in each case. The warm call column measures the verifier separately in Foundry.
+
+The first Core Solidity (Sonatina) attempt also timed out. The retry used a fresh account and proof, so the result does not establish a minimum gas limit. A timeout alone does not show why a transaction was not included.
+
+Earlier tests on 14 December also confirmed a [sponsored Fe account transaction](https://dora.hegota-devnet-0.ethpandaops.io/tx/0xee6357a9172a143ee8e20ccd0e3e9beb6e3a713f54a0ad7ea9dc20b805d90e37) and a [Core Solidity migration](https://dora.hegota-devnet-0.ethpandaops.io/tx/0xedac1da6546c9398e4177d027c52f8c677289f9c580e80bfda0779c6fd3cb73e).

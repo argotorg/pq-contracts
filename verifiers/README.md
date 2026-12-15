@@ -41,3 +41,5 @@ A differential fuzz suite feeds the same inputs to every build of each scheme (i
 ```sh
 forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv
 ```
+
+See [public devnet admission](../BENCHMARKS.md#public-devnet-admission) for the separate frame transaction results. Foundry measures ordinary calls and does not submit transactions to the devnet.

@@ -34,8 +34,9 @@ A useful report has the source that was compiled, the exact command, the compile
 ## Status and limits
 
 - The contracts were run on [fevm](https://github.com/fe-lang/fevm/pull/35), an EVM written in Fe that implements the test network's rules. In nine account scenarios every build behaves as the hand-written account of the test network's load generator does, each migrator disables the old key and keeps frame execution working, and each paymaster sponsors a transaction.
-- The post-quantum verifier in those runs is a stand-in. A larger third-party account compiled with each of the three compilers also ran on a local chain of the test network client, with real leanSPHINCS proofs (see [Known gaps](docs/known-gaps.md)). Nothing here has run on a live network, and admission by the public mempool is untested.
-- Both compiled paymasters read their own storage during validation, which the proposal allows only for its canonical paymaster.
+- The post-quantum verifier in those runs is a stand-in. A larger third-party account compiled with each of the three compilers also ran on a local chain of the test network client, with real leanSPHINCS proofs (see [Known gaps](docs/known-gaps.md)).
+- On the public Hegotá devnet, frame transactions using deployed leanSPHINCS verifier contracts were tested with a 100,000-gas verification budget. See [admission results and receipts](BENCHMARKS.md#public-devnet-admission).
+- The compiled paymasters read their own storage during validation. The [paymaster tests](paymaster/README.md) cover devnet admission under the rules in use there.
 - Opcode numbers and protocol verifier addresses are provisional devnet assignments (see [Known gaps](docs/known-gaps.md#specification-drift)).
 
 ## References
