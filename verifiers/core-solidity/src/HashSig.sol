@@ -2,7 +2,7 @@
 pragma solcore;
 
 import * from std;
-import { byte as evmByte, keccak256, mload, mstore, shl, shr } from std.opcodes;
+import { byte as evmByte, calldataload, keccak256, mload, mstore, shl, shr } from std.opcodes;
 
 export {
     Maybe(*),
@@ -39,7 +39,7 @@ export {
     digestBits,
     recoverWotsLeaf,
     foldMerklePath,
-    verifyHypertreePointers,
+    verifyHypertreeCalldata,
     verifySignature
 };
 
@@ -165,6 +165,23 @@ trait TweakHash<s> where s: SchemeParams {
         right: word
     ) returns (word);
     function addressBase(p: Proxy<s>, layer: word, tree: word, keypair: word, tag: word) returns (word);
+}
+
+// The caller checks the complete proof length once. Each hash consumes only
+// the leading bytes of a loaded word, including at the last partial word.
+enum InMemory {}
+enum InCalldata {}
+
+trait ProofSource<r> {
+    function readProof(src: Proxy<r>, ptr: word) returns (word);
+}
+
+impl ProofSource<InMemory> {
+    function readProof(src: Proxy<InMemory>, ptr: word) returns (word) { return mload(ptr); }
+}
+
+impl ProofSource<InCalldata> {
+    function readProof(src: Proxy<InCalldata>, ptr: word) returns (word) { return calldataload(ptr); }
 }
 
 // --- Pure bit and word helpers ---
@@ -376,6 +393,167 @@ function digestBits(first: word, second: word, offset: word, length: word) retur
 
 // --- Shared WOTS+C, Merkle, FORS, and Hypertree algorithms ---
 
+// Base-16 WOTS applies steps [digit, 15). Spell out the suffixes so that
+// Sonatina can merge their identical tails without a loop counter. Calling
+// a shared helper for each step reintroduces jumps on the hot path.
+// Digit 15 leaves the input untouched. The caller extracts exactly four bits.
+function chain16<s>(p: Proxy<s>, buf: word, state: word, step: word, value: word) returns (word) where s: SchemeParams, s: TweakHash {
+    match (step) {
+        case 0 {
+            value = TweakHash.stepChain(p, buf, state, 0, value);
+            value = TweakHash.stepChain(p, buf, state, 1, value);
+            value = TweakHash.stepChain(p, buf, state, 2, value);
+            value = TweakHash.stepChain(p, buf, state, 3, value);
+            value = TweakHash.stepChain(p, buf, state, 4, value);
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 1 {
+            value = TweakHash.stepChain(p, buf, state, 1, value);
+            value = TweakHash.stepChain(p, buf, state, 2, value);
+            value = TweakHash.stepChain(p, buf, state, 3, value);
+            value = TweakHash.stepChain(p, buf, state, 4, value);
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 2 {
+            value = TweakHash.stepChain(p, buf, state, 2, value);
+            value = TweakHash.stepChain(p, buf, state, 3, value);
+            value = TweakHash.stepChain(p, buf, state, 4, value);
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 3 {
+            value = TweakHash.stepChain(p, buf, state, 3, value);
+            value = TweakHash.stepChain(p, buf, state, 4, value);
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 4 {
+            value = TweakHash.stepChain(p, buf, state, 4, value);
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 5 {
+            value = TweakHash.stepChain(p, buf, state, 5, value);
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 6 {
+            value = TweakHash.stepChain(p, buf, state, 6, value);
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 7 {
+            value = TweakHash.stepChain(p, buf, state, 7, value);
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 8 {
+            value = TweakHash.stepChain(p, buf, state, 8, value);
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 9 {
+            value = TweakHash.stepChain(p, buf, state, 9, value);
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 10 {
+            value = TweakHash.stepChain(p, buf, state, 10, value);
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 11 {
+            value = TweakHash.stepChain(p, buf, state, 11, value);
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 12 {
+            value = TweakHash.stepChain(p, buf, state, 12, value);
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 13 {
+            value = TweakHash.stepChain(p, buf, state, 13, value);
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        case 14 {
+            value = TweakHash.stepChain(p, buf, state, 14, value);
+        }
+        default {}
+    }
+    return value;
+}
+
 function recoverWotsLeaf<s>(
     p: Proxy<s>,
     scratch: Scratch,
@@ -383,6 +561,17 @@ function recoverWotsLeaf<s>(
     digest: word,
     wots: WotsOpening
 ) returns (Maybe<word>) where s: SchemeParams, s: TweakHash {
+    return recoverWotsLeafFrom(@InMemory, p, scratch, otsBase, digest, wots);
+}
+
+function recoverWotsLeafFrom<s, r>(
+    src: Proxy<r>,
+    p: Proxy<s>,
+    scratch: Scratch,
+    otsBase: word,
+    digest: word,
+    wots: WotsOpening
+) returns (Maybe<word>) where r: ProofSource, s: SchemeParams, s: TweakHash {
     let width: word = SchemeParams.digestWidth(p);
     let addrLen: word = SchemeParams.addressLength(p);
     let bits: word = SchemeParams.digitBits(p);
@@ -396,26 +585,53 @@ function recoverWotsLeaf<s>(
         let rem: word = normalizeDigits(p, digest);
         let sigPtr: word = wots.chains;
         let chain: word = 0;
-        for (; true;) {
-            let value: word = mload(sigPtr);
-            let step: word = shr(256 - bits, rem);
-            rem = shl(bits, rem);
-            if (step < last) {
-                let chainState: word = TweakHash.prepareChain(p, shortBuf, chain);
-                for (; true;) {
-                    value = TweakHash.stepChain(p, shortBuf, chainState, step, value);
-                    step = step + 1;
-                    if (step == last) {
-                        break;
+        // Four chains per iteration divide the 36 digits evenly. Keep each
+        // load independent of the previous output's overlapping word store.
+        if (last == 15 && chains == 36) {
+            for (; true;) {
+                let v0: word = ProofSource.readProof(src, sigPtr + 0 * width);
+                let s0: word = TweakHash.prepareChain(p, shortBuf, chain + 0);
+                mstore(cursor + 0 * width, chain16(p, shortBuf, s0, shr(252, rem), v0));
+                rem = shl(4, rem);
+                let v1: word = ProofSource.readProof(src, sigPtr + 1 * width);
+                let s1: word = TweakHash.prepareChain(p, shortBuf, chain + 1);
+                mstore(cursor + 1 * width, chain16(p, shortBuf, s1, shr(252, rem), v1));
+                rem = shl(4, rem);
+                let v2: word = ProofSource.readProof(src, sigPtr + 2 * width);
+                let s2: word = TweakHash.prepareChain(p, shortBuf, chain + 2);
+                mstore(cursor + 2 * width, chain16(p, shortBuf, s2, shr(252, rem), v2));
+                rem = shl(4, rem);
+                let v3: word = ProofSource.readProof(src, sigPtr + 3 * width);
+                let s3: word = TweakHash.prepareChain(p, shortBuf, chain + 3);
+                mstore(cursor + 3 * width, chain16(p, shortBuf, s3, shr(252, rem), v3));
+                rem = shl(4, rem);
+                chain = chain + 4;
+                sigPtr = sigPtr + 4 * width;
+                cursor = cursor + 4 * width;
+                if (chain == chains) { break; }
+            }
+        } else {
+            for (; true;) {
+                let value: word = ProofSource.readProof(src, sigPtr);
+                let step: word = shr(256 - bits, rem);
+                rem = shl(bits, rem);
+                if (step < last) {
+                    let chainState: word = TweakHash.prepareChain(p, shortBuf, chain);
+                    for (; true;) {
+                        value = TweakHash.stepChain(p, shortBuf, chainState, step, value);
+                        step = step + 1;
+                        if (step == last) {
+                            break;
+                        }
                     }
                 }
-            }
-            mstore(cursor, value);
-            cursor = cursor + width;
-            sigPtr = sigPtr + width;
-            chain = chain + 1;
-            if (chain == chains) {
-                break;
+                mstore(cursor, value);
+                cursor = cursor + width;
+                sigPtr = sigPtr + width;
+                chain = chain + 1;
+                if (chain == chains) {
+                    break;
+                }
             }
         }
         return .Just(keccak256(scratch.leafBuf, width + addrLen + chains * width));
@@ -431,6 +647,18 @@ function foldMerklePath<s>(
     leaf: word,
     leafIndex: word
 ) returns (word) where s: SchemeParams, s: TweakHash {
+    return foldMerklePathFrom(@InMemory, p, shortBuf, treeState, path, leaf, leafIndex);
+}
+
+function foldMerklePathFrom<s, r>(
+    src: Proxy<r>,
+    p: Proxy<s>,
+    shortBuf: word,
+    treeState: word,
+    path: MerklePath,
+    leaf: word,
+    leafIndex: word
+) returns (word) where r: ProofSource, s: SchemeParams, s: TweakHash {
     let width: word = SchemeParams.digestWidth(p);
     let node: word = leaf;
     let index: word = leafIndex;
@@ -438,7 +666,7 @@ function foldMerklePath<s>(
     let limit: word = path.height + 1;
     let level: word = 1;
     while (level < limit) {
-        let sibling: word = mload(sibPtr);
+        let sibling: word = ProofSource.readProof(src, sibPtr);
         let swap: word = (node ^ sibling) * (index & 1);
         index = shr(1, index);
         node = TweakHash.parentHash(p, shortBuf, treeState, level, index, node ^ swap, sibling ^ swap);
@@ -458,13 +686,37 @@ function splitHypertreeIndex<s>(p: Proxy<s>, digest: MessageDigest) returns (wor
     return shl(bottom, tree) | leaf;
 }
 
-function recoverFors<s>(
+// The ten FORS levels have constant address tags and sibling offsets.
+function foldFors10<s, r>(src: Proxy<r>, p: Proxy<s>, buf: word, state: word, ptr: word, node: word, index: word)
+    returns (word) where r: ProofSource, s: SchemeParams, s: TweakHash {
+    let width: word = SchemeParams.digestWidth(p);
+    node = foldLevel(p, buf, state, 1, shr(0, index), node, ProofSource.readProof(src, ptr + 1 * width));
+    node = foldLevel(p, buf, state, 2, shr(1, index), node, ProofSource.readProof(src, ptr + 2 * width));
+    node = foldLevel(p, buf, state, 3, shr(2, index), node, ProofSource.readProof(src, ptr + 3 * width));
+    node = foldLevel(p, buf, state, 4, shr(3, index), node, ProofSource.readProof(src, ptr + 4 * width));
+    node = foldLevel(p, buf, state, 5, shr(4, index), node, ProofSource.readProof(src, ptr + 5 * width));
+    node = foldLevel(p, buf, state, 6, shr(5, index), node, ProofSource.readProof(src, ptr + 6 * width));
+    node = foldLevel(p, buf, state, 7, shr(6, index), node, ProofSource.readProof(src, ptr + 7 * width));
+    node = foldLevel(p, buf, state, 8, shr(7, index), node, ProofSource.readProof(src, ptr + 8 * width));
+    node = foldLevel(p, buf, state, 9, shr(8, index), node, ProofSource.readProof(src, ptr + 9 * width));
+    node = foldLevel(p, buf, state, 10, shr(9, index), node, ProofSource.readProof(src, ptr + 10 * width));
+    return node;
+}
+
+function foldLevel<s>(p: Proxy<s>, buf: word, state: word, level: word, index: word, node: word, sibling: word)
+    returns (word) where s: SchemeParams, s: TweakHash {
+    let swap: word = (node ^ sibling) * (index & 1);
+    return TweakHash.parentHash(p, buf, state, level, shr(1, index), node ^ swap, sibling ^ swap);
+}
+
+function recoverFors<s, r>(
+    src: Proxy<r>,
     p: Proxy<s>,
     scratch: Scratch,
     digest: MessageDigest,
     index: word,
     fors: ForsOpening
-) returns (word) where s: SchemeParams, s: TweakHash {
+) returns (word) where r: ProofSource, s: SchemeParams, s: TweakHash {
     let width: word = SchemeParams.digestWidth(p);
     let addrLen: word = SchemeParams.addressLength(p);
     let trees: word = SchemeParams.forsTrees(p);
@@ -486,10 +738,13 @@ function recoverFors<s>(
     for (; true;) {
         let leafIdx: word = treeOffset | shr(256 - fh, rem);
         rem = shl(fh, rem);
-        let leafNode: word = TweakHash.hashForsLeaf(p, shortBuf, treeState, leafIdx, mload(treePtr));
-        let root: word = foldMerklePath(
-            p, shortBuf, treeState, MerklePath(treePtr + width, fh), leafNode, leafIdx
-        );
+        let leafNode: word = TweakHash.hashForsLeaf(p, shortBuf, treeState, leafIdx, ProofSource.readProof(src, treePtr));
+        let root: word = 0;
+        if (fh == 10) {
+            root = foldFors10(src, p, shortBuf, treeState, treePtr, leafNode, leafIdx);
+        } else {
+            root = foldMerklePathFrom(src, p, shortBuf, treeState, MerklePath(treePtr + width, fh), leafNode, leafIdx);
+        }
         mstore(cursor, root);
         cursor = cursor + width;
         treePtr = treePtr + openingLen;
@@ -509,13 +764,14 @@ where s: SchemeParams
     return LayerOpening(wots, path);
 }
 
-function walkHypertree<s>(
+function walkHypertree<s, r>(
+    src: Proxy<r>,
     p: Proxy<s>,
     scratch: Scratch,
     initial: word,
     initialIndex: word,
     layersStart: word
-) returns (Maybe<word>) where s: SchemeParams, s: TweakHash {
+) returns (Maybe<word>) where r: ProofSource, s: SchemeParams, s: TweakHash {
     let width: word = SchemeParams.digestWidth(p);
     let wotsLen: word = wotsLength(p);
     let shortBuf: word = scratch.shortBuf;
@@ -530,15 +786,15 @@ function walkHypertree<s>(
         index = shr(height, index);
         let opening: LayerOpening = parseLayerOpening(p, layerPtr, height);
         let otsBase: word = TweakHash.addressBase(p, layer, index, leaf, 0);
-        let digest: word = TweakHash.hashWotsEncoding(p, shortBuf, otsBase, current, mload(opening.wots.counter));
-        match (recoverWotsLeaf(p, scratch, otsBase, digest, opening.wots)) {
+        let digest: word = TweakHash.hashWotsEncoding(p, shortBuf, otsBase, current, ProofSource.readProof(src, opening.wots.counter));
+        match (recoverWotsLeafFrom(src, p, scratch, otsBase, digest, opening.wots)) {
             case .Nothing {
                 ok = false;
                 break;
             }
             case .Just(leafNode) {
                 let treeState: word = TweakHash.prepareTree(p, shortBuf, TweakHash.addressBase(p, layer, index, 0, 2));
-                current = foldMerklePath(p, shortBuf, treeState, opening.path, leafNode, leaf);
+                current = foldMerklePathFrom(src, p, shortBuf, treeState, opening.path, leafNode, leaf);
             }
         }
         layerPtr = layerPtr + wotsLen + height * width;
@@ -567,9 +823,9 @@ function parseXmssSignature<s>(p: Proxy<s>, sigPtr: word) returns (XmssSignature
     return XmssSignature(leafLeTop, randomizer, layer);
 }
 
-function parseSphincsSignature<s>(p: Proxy<s>, sigPtr: word) returns (SphincsSignature) where s: SchemeParams {
+function parseSphincsSignature<s, r>(src: Proxy<r>, p: Proxy<s>, sigPtr: word) returns (SphincsSignature) where r: ProofSource, s: SchemeParams {
     let width: word = SchemeParams.digestWidth(p);
-    let randomizer: word = mload(sigPtr);
+    let randomizer: word = ProofSource.readProof(src, sigPtr);
     let forsStart: word = sigPtr + width;
     let layersStart: word = forsStart + forsTotalLength(p);
     return SphincsSignature(randomizer, ForsOpening(forsStart), layersStart);
@@ -591,19 +847,19 @@ function parseVerifiedInput<s>(
 
 // --- Unified generic verifier serving leanXMSS and both leanSPHINCS schemes ---
 
-function verifyHypertreePointers<s>(p: Proxy<s>, keyPtr: word, msgPtr: word, sigPtr: word) returns (bool)
+function verifyHypertreeCalldata<s>(p: Proxy<s>, keyPtr: word, msgPtr: word, sigPtr: word) returns (bool)
 where s: SchemeParams, s: TweakHash
 {
     let valid: comptime<word> = validateSchemeParams(p);
     let pk: PublicKey = TweakHash.parsePublicKey(p, keyPtr);
     let scratch: Scratch = allocateScratch(p, pk.seed);
-    let sig: SphincsSignature = parseSphincsSignature(p, sigPtr);
+    let sig: SphincsSignature = parseSphincsSignature(@InCalldata, p, sigPtr);
     let msgDigest: MessageDigest = TweakHash.hashHypertreeMessage(
         p, scratch.shortBuf, sig.randomizer, pk, msgPtr
     );
     let index: word = splitHypertreeIndex(p, msgDigest);
-    let forsRoot: word = recoverFors(p, scratch, msgDigest, index, sig.fors);
-    match (walkHypertree(p, scratch, forsRoot, index, sig.layers)) {
+    let forsRoot: word = recoverFors(@InCalldata, p, scratch, msgDigest, index, sig.fors);
+    match (walkHypertree(@InCalldata, p, scratch, forsRoot, index, sig.layers)) {
         case .Nothing {
             return false;
         }
@@ -632,7 +888,7 @@ function verifySignature<s>(
                     let digest: word = TweakHash.hashDirectMessage(
                         p, scratch.shortBuf, sig.leafLeTop, input.key, input.message, sig.randomizer
                     );
-                    match (recoverWotsLeaf(p, scratch, sig.leafLeTop, digest, sig.layer.wots)) {
+                    match (recoverWotsLeafFrom(@InMemory, p, scratch, sig.leafLeTop, digest, sig.layer.wots)) {
                         case .Nothing {
                             return false;
                         }
@@ -641,21 +897,21 @@ function verifySignature<s>(
                             let treeState: word = TweakHash.prepareTree(
                                 p, scratch.shortBuf, TweakHash.addressBase(p, 0, 0, 0, 2)
                             );
-                            let computed: word = foldMerklePath(
-                                p, scratch.shortBuf, treeState, sig.layer.path, leaf, leafIndex
+                            let computed: word = foldMerklePathFrom(
+                                @InMemory, p, scratch.shortBuf, treeState, sig.layer.path, leaf, leafIndex
                             );
                             return digestsEqual(p, computed, input.key.root);
                         }
                     }
                 }
                 case .Hypertree {
-                    let sig: SphincsSignature = parseSphincsSignature(p, input.signature);
+                    let sig: SphincsSignature = parseSphincsSignature(@InMemory, p, input.signature);
                     let msgDigest: MessageDigest = TweakHash.hashHypertreeMessage(
                         p, scratch.shortBuf, sig.randomizer, input.key, input.message
                     );
                     let index: word = splitHypertreeIndex(p, msgDigest);
-                    let forsRoot: word = recoverFors(p, scratch, msgDigest, index, sig.fors);
-                    match (walkHypertree(p, scratch, forsRoot, index, sig.layers)) {
+                    let forsRoot: word = recoverFors(@InMemory, p, scratch, msgDigest, index, sig.fors);
+                    match (walkHypertree(@InMemory, p, scratch, forsRoot, index, sig.layers)) {
                         case .Nothing {
                             return false;
                         }

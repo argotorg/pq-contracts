@@ -17,6 +17,15 @@ verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifier
 forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 ```
 
+For a Sonatina build that favors execution gas over deployment size, rebuild only the Core Solidity protocol verifier with a compiler that supports `--optimize-runs`.
+
+```sh
+SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincsEip8141
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract SonatinaSphincsEip8141Test -vv
+```
+
+The default is `-O 2`. The gas test reports the first valid fixture and the most expensive of the four valid fixtures. Both measure a warm call. A frame transaction also pays for the rest of verification.
+
 The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` fallback. The Fe and Core Solidity (Sonatina) builds share a backend.
 
 A differential fuzz suite feeds the same inputs to every build of each scheme (including `LeanSphincsEip8141`) and requires identical results. After building the bytecode above:

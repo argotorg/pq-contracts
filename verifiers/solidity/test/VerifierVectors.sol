@@ -481,8 +481,17 @@ abstract contract SphincsEip8141Vectors is VerifierVectors {
     function testSphincsEip8141Gas() public {
         address target = deploySphincsEip8141();
         require(target.code.length != 0, "verifier has no code");
-        bytes memory input = protocolInput(vector(fixtureFunctions("sphincs_v2"), HEGOTA_VALID, false));
-        uint256 used;
+        string[] memory fixtures = fixtureFunctions("sphincs_v2");
+        uint256 peak;
+        for (uint256 i = HEGOTA_VALID; i <= HEGOTA_TOP_LEAF_3FFFF; ++i) {
+            uint256 used = protocolGas(target, protocolInput(vector(fixtures, i, false)));
+            if (i == HEGOTA_VALID) emit log_named_uint("leanSPHINCS (EIP-8141 protocol verifier) gas", used);
+            if (used > peak) peak = used;
+        }
+        emit log_named_uint("leanSPHINCS peak gas across valid protocol fixtures", peak);
+    }
+
+    function protocolGas(address target, bytes memory input) private view returns (uint256 used) {
         bool ok;
         uint256 retSize;
         assembly ("memory-safe") {
@@ -492,7 +501,6 @@ abstract contract SphincsEip8141Vectors is VerifierVectors {
             retSize := returndatasize()
         }
         require(ok && retSize == 0, "protocol gas sample did not verify");
-        emit log_named_uint("leanSPHINCS (EIP-8141 protocol verifier) gas", used);
     }
 
     function sliceCopy(bytes memory value, uint256 length) private pure returns (bytes memory result) {

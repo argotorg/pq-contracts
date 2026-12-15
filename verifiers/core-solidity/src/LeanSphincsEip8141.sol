@@ -4,7 +4,7 @@ pragma solcore;
 import * from std;
 import * from std.dispatch;
 import { calldatacopy, calldataload, calldatasize, keccak256, mstore, revert_ } from std.opcodes;
-import { verifyHypertreePointers } from HashSig;
+import { verifyHypertreeCalldata } from HashSig;
 import { NewDesign } from LeanSphincs;
 
 // EIP-8141 leanSPHINCS protocol verifier contract interface:
@@ -16,9 +16,9 @@ contract LeanSphincsEip8141 {
         if (calldatasize() != 5746) {
             revert_(0, 0);
         }
-        // Copy pk (36 B) || signature (5,646 B) with 32 bytes of trailing read slack.
-        let proofBuf: word = allocate_memory(5682 + 32);
-        calldatacopy(proofBuf, 64, 5682);
+        // Keep only the key in memory. The checked signature starts at byte 100.
+        let proofBuf: word = allocate_memory(64);
+        calldatacopy(proofBuf, 64, 36);
         if (calldataload(0) != keccak256(proofBuf, 36)) {
             revert_(0, 0);
         }
@@ -26,7 +26,7 @@ contract LeanSphincsEip8141 {
         let msgBuf: word = allocate_memory(64);
         mstore(msgBuf, calldataload(32));
         mstore(msgBuf + 32, 0);
-        if (!verifyHypertreePointers(@NewDesign, proofBuf, msgBuf, proofBuf + 36)) {
+        if (!verifyHypertreeCalldata(@NewDesign, proofBuf, msgBuf, 100)) {
             revert_(0, 0);
         }
     }

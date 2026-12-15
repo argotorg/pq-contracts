@@ -29,7 +29,11 @@ for contract in "$@"; do
             }
         } END { if (found != 1) exit 1 }' > "$output/yul/$contract.hex"
 
-    "$sonatina" build -O 2 "$ir"
+    flags=(-O 2)
+    if [[ $contract == LeanSphincsEip8141 && -n ${SPHINCS_OPTIMIZE_RUNS:-} ]]; then
+        flags+=(--optimize-runs "$SPHINCS_OPTIMIZE_RUNS")
+    fi
+    "$sonatina" build "${flags[@]}" "$ir"
     { printf '0x'; od -An -tx1 -v "$output/sonatina/$contract.evm.bin" | tr -d ' \n'; } \
         > "$output/sonatina/$contract.hex"
 done

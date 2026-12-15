@@ -23,7 +23,9 @@ The build commands are in [Getting started](docs/getting-started.md#3-compile); 
 
 ## Signature verifiers
 
-Gas for one accepting verification:
+The tables below record the baseline before specializing the Core Solidity verifier. With the same protocol fixture, the updated Core Solidity code and Sonatina `53cafc46` measured 100,620 gas in 3,239 runtime bytes at `-O 2`, or 88,905 gas in 20,450 bytes with [the optional speed setting](verifiers/README.md). The latter was also the highest gas used across the four valid protocol fixtures. These are warm calls. They exclude the account's verification frame and deployment.
+
+Baseline gas for one accepting verification
 
 | Scheme | [Fe](verifiers/fe/) | [Core Solidity](verifiers/core-solidity/) (Sonatina) | Core Solidity (Yul) | [Classic Solidity](verifiers/solidity/) | Classic Solidity (SSA-CFG) | [Upstream reference](verifiers/solidity/reference/) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
