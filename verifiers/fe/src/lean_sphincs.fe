@@ -602,7 +602,13 @@ pub(ingot) fn verify_with_compact_bufs<S: SphincsParams, K: ByteSlice, M: ByteSl
             height: S::FORS_HEIGHT,
             signature: mut cursor,
         )
-        let idx = if S::FORS_TREES <= 16 { opening & 15 } else { opening }
+        let idx = if S::FORS_TREES <= 16 {
+            opening & 15
+        } else if S::FORS_TREES <= 32 {
+            opening & 31
+        } else {
+            opening
+        }
         compression.write_word(offset: S::PREFIX + idx * S::Wots::N, value: fors_root.raw)
     }
     var current = Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))

@@ -9,7 +9,7 @@ fi
 solcore=$1 std_root=$2 solc=$3 sonatina=$4 output=$5
 shift 5
 if (( $# == 0 )); then
-    set -- LeanXmss LeanXmss144 LeanSphincsV1 LeanSphincsV2 LeanSphincsEip8141 PrimitiveChecks
+    set -- LeanXmss LeanXmss144 LeanSphincsV1 LeanSphincsV2 LeanSphincsEip8141 LeanSphincs160 LeanSphincs160Eip8141 PrimitiveChecks
 fi
 source_dir=$(cd -- "$(dirname -- "$0")/src" && pwd)
 mkdir -p -- "$output/yul" "$output/sonatina"
@@ -30,7 +30,7 @@ for contract in "$@"; do
         } END { if (found != 1) exit 1 }' > "$output/yul/$contract.hex"
 
     flags=(-O 2)
-    if [[ $contract == LeanSphincsEip8141 && -n ${SPHINCS_OPTIMIZE_RUNS:-} ]]; then
+    if [[ ($contract == LeanSphincsEip8141 || $contract == LeanSphincs160Eip8141) && -n ${SPHINCS_OPTIMIZE_RUNS:-} ]]; then
         flags+=(--optimize-runs "$SPHINCS_OPTIMIZE_RUNS")
     fi
     "$sonatina" build "${flags[@]}" "$ir"

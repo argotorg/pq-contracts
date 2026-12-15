@@ -275,7 +275,7 @@ function validateSchemeParams<s>(p: Proxy<s>) returns (word) where s: SchemePara
     if (width == 0 || width > 32 || addrLen == 0 || addrLen > 32) {
         panic(0x51);
     }
-    if (!((width == 16 && bits == 2) || (width == 18 && (bits == 2 || bits == 4)))) {
+    if (!((width == 16 && bits == 2) || (width == 18 && (bits == 2 || bits == 4)) || (width == 20 && bits == 4))) {
         panic(0x52);
     }
     if (chains * bits != 8 * width) {
@@ -348,6 +348,14 @@ function digitSum<s>(p: Proxy<s>, digest: word) returns (word) where s: SchemePa
         let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
         s = (s + shr(4, s)) & m4;
         return evmByte(14, s * 0x010101010101010101010101010101010101);
+    }
+    if (SchemeParams.digestWidth(p) == 20) {
+        let d: word = shr(96, digest);
+        let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
+        let s: word = (d & m4) + (shr(4, d) & m4);
+        let m8: word = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff;
+        s = (s & m8) + (shr(8, s) & m8);
+        return shr(144, s * 0x0001000100010001000100010001000100010001) & 0xffff;
     }
     let d: word = shr(112, digest);
     let m4: word = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f;
@@ -585,9 +593,9 @@ function recoverWotsLeafFrom<s, r>(
         let rem: word = normalizeDigits(p, digest);
         let sigPtr: word = wots.chains;
         let chain: word = 0;
-        // Four chains per iteration divide the 36 digits evenly. Keep each
+        // Both 36 and 40 digits divide evenly into groups of four. Keep each
         // load independent of the previous output's overlapping word store.
-        if (last == 15 && chains == 36) {
+        if (last == 15 && (chains == 36 || chains == 40)) {
             for (; true;) {
                 let v0: word = ProofSource.readProof(src, sigPtr + 0 * width);
                 let s0: word = TweakHash.prepareChain(p, shortBuf, chain + 0);

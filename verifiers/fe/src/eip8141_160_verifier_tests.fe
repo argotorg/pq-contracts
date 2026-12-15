@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use core::{MemBuffer, MemSpan}
+use std::evm::crypto::keccak256
+use ingot::eip8141_160_verifier::{
+    PROTOCOL_INPUT_LEN,
+    PROTOCOL_KEY_LEN,
+    PROTOCOL_MSG_LEN,
+    PROTOCOL_PK_OFFSET,
+    PROTOCOL_SIG_OFFSET,
+    verify_protocol_input,
+}
+use ingot::sphincs_160
+use ingot::sphincs_160_vectors::sphincs_160_case
+
+const EIP8141_VALID: usize = 41
+const EIP8141_COUNTER: usize = 42
+const EIP8141_SECOND_COUNTER: usize = 43
+const EIP8141_TOP_LEAF_FFFFF: usize = 44
+const EIP8141_NONZERO_PADDING: usize = 45
+const EIP8141_ZEROS_BEFORE_MSG: usize = 46
+const EIP8141_SUM_ABOVE_LAYER0: usize = 47
+const EIP8141_SUM_BELOW_LAYER2: usize = 48
+const EIP8141_ROOT_BIT159: usize = 49
+
+fn write_be_u256(buf: mut MemBuffer, offset: usize, value: u256) {
+    for i in 0..32 {
+        let shift: u256 = ((31 - i) * 8) as u256
+        let b: u8 = ((value >> shift) & 0xff).downcast_truncate()
+        buf[offset + i] = b
+    }
+}
+
+fn build_protocol_input(pk: MemSpan, msg40: MemSpan, sig: MemSpan) -> MemBuffer {
+    var out = MemBuffer::new(PROTOCOL_INPUT_LEN)
+    write_be_u256(buf: mut out, offset: 0, value: keccak256(pk))
+    out.copy_from(dest_offset: PROTOCOL_KEY_LEN, msg40.head(PROTOCOL_MSG_LEN))
+    out.copy_from(dest_offset: PROTOCOL_PK_OFFSET, pk)
+    out.copy_from(dest_offset: PROTOCOL_SIG_OFFSET, sig)
+    out
+}
+
+#[test]
+fn sphincs_160_protocol_verifier_cases() {
+    // Valid EIP-8141 sphincs-160 cases (standard, distinct 4-byte counter, second counter, top leaf 0xfffff).
+    for idx in EIP8141_VALID..(EIP8141_TOP_LEAF_FFFFF + 1) {
+        let (pk_b, msg_b, sig_b, expected) = sphincs_160_case(index: idx)
+        core::assert(expected)
+        let input = build_protocol_input(pk: pk_b.span(), msg40: msg_b.span(), sig: sig_b.span())
+        core::assert(verify_protocol_input(input: input.span()))
+    }
+
+    let (pk_b, msg_b, sig_b, _) = sphincs_160_case(index: EIP8141_VALID)
+    let pk = pk_b.span()
+    let message = msg_b.span()
+    let sig = sig_b.span()
+    var input = build_protocol_input(pk, msg40: message, sig)
+
+    // Wrong key hash: flip top byte, flip low byte, address-padded key, first 32 bytes of pk.
+    input[0] ^= 1
+    core::assert(!verify_protocol_input(input: input.span()))
+    input[0] ^= 1
+    input[31] ^= 1
+    core::assert(!verify_protocol_input(input: input.span()))
+    input[31] ^= 1
+
+    var addr_key = build_protocol_input(pk, msg40: message, sig)
+    for i in 0..12 { addr_key[i] = 0 }
+    core::assert(!verify_protocol_input(input: addr_key.span()))
+
+    var pk_prefix_key = build_protocol_input(pk, msg40: message, sig)
+    pk_prefix_key.copy_from(dest_offset: 0, pk.head(32))
+    core::assert(!verify_protocol_input(input: pk_prefix_key.span()))
+
+    // Wrong lengths: empty, 64, 104, signature alone (6,836), 6,875 (short), 6,877 (long).
+    core::assert(!verify_protocol_input(input: input.span().head(0)))
+    core::assert(!verify_protocol_input(input: input.span().head(64)))
+    core::assert(!verify_protocol_input(input: input.span().head(PROTOCOL_SIG_OFFSET)))
+    core::assert(!verify_protocol_input(input: input.span().head(PROTOCOL_INPUT_LEN - sphincs_160::PUBLIC_KEY_LEN)))
+    core::assert(!verify_protocol_input(input: input.span().head(PROTOCOL_INPUT_LEN - 1)))
+    var long_input = MemBuffer::new(PROTOCOL_INPUT_LEN + 1)
+    long_input.copy_from(dest_offset: 0, input.span())
+    core::assert(!verify_protocol_input(input: long_input.span()))
+
+    // Public key placed after the signature: key || msg || signature || pk (6,876 bytes).
+    var pk_last = MemBuffer::new(PROTOCOL_INPUT_LEN)
+    write_be_u256(buf: mut pk_last, offset: 0, value: keccak256(pk))
+    pk_last.copy_from(dest_offset: PROTOCOL_KEY_LEN, message.head(PROTOCOL_MSG_LEN))
+    pk_last.copy_from(dest_offset: PROTOCOL_PK_OFFSET, sig)
+    pk_last.copy_from(dest_offset: PROTOCOL_PK_OFFSET + sphincs_160::SIGNATURE_LEN, pk)
+    core::assert(!verify_protocol_input(input: pk_last.span()))
+
+    // Corrupted signature bytes: randomizer, FORS secret, FORS path, counters, chains, paths, last byte.
+    let offsets: [usize; 10] = [
+        PROTOCOL_SIG_OFFSET,
+        PROTOCOL_SIG_OFFSET + 20,
+        PROTOCOL_SIG_OFFSET + 3759,
+        PROTOCOL_SIG_OFFSET + 3760,
+        PROTOCOL_SIG_OFFSET + 4563,
+        PROTOCOL_SIG_OFFSET + 4663,
+        PROTOCOL_SIG_OFFSET + 4664,
+        PROTOCOL_SIG_OFFSET + 5567,
+        PROTOCOL_SIG_OFFSET + 5568,
+        PROTOCOL_INPUT_LEN - 1,
+    ]
+    for i in 0..10 {
+        let pos = offsets[i]
+        input[pos] ^= 1
+        core::assert(!verify_protocol_input(input: input.span()))
+        input[pos] ^= 1
+    }
+
+    // Wrong message byte.
+    input[PROTOCOL_KEY_LEN] ^= 1
+    core::assert(!verify_protocol_input(input: input.span()))
+    input[PROTOCOL_KEY_LEN] ^= 1
+
+    // All-zero and all-0xff signature.
+    var zero_sig = build_protocol_input(pk, msg40: message, sig)
+    for i in PROTOCOL_SIG_OFFSET..PROTOCOL_INPUT_LEN { zero_sig[i] = 0 }
+    core::assert(!verify_protocol_input(input: zero_sig.span()))
+
+    var max_sig = build_protocol_input(pk, msg40: message, sig)
+    for i in PROTOCOL_SIG_OFFSET..PROTOCOL_INPUT_LEN { max_sig[i] = 0xff }
+    core::assert(!verify_protocol_input(input: max_sig.span()))
+
+    // Invalid EIP-8141 sphincs-160 cases: nonzero padding, zeros before msg, forged sums, root bit 159.
+    for idx in EIP8141_NONZERO_PADDING..(EIP8141_ROOT_BIT159 + 1) {
+        let (bad_pk, bad_msg, bad_sig, expected) = sphincs_160_case(index: idx)
+        core::assert(!expected)
+        let bad_in = build_protocol_input(pk: bad_pk.span(), msg40: bad_msg.span(), sig: bad_sig.span())
+        core::assert(!verify_protocol_input(input: bad_in.span()))
+    }
+}

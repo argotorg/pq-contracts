@@ -60,6 +60,21 @@ The SSA-CFG column is the same Solidity source compiled with `--experimental --v
 
 The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). The Fe build used Fe `c7fbe1ce5c` with the Sonatina pin from `47aeed238d`. Core Solidity used Solcore `74d032d3`. Both Sonatina builds used `53cafc46`. Fe used `-O 2` for every verifier. Core Solidity used `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
 
+### leanSPHINCS 160-bit profile
+
+The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90) at `b8baf1b` uses 40-byte keys and messages and 6,772-byte signatures. The proposed 6,876-byte protocol adaptation verifies `msg || 0x0000000000000000`. Each cell gives warm call gas / deployed runtime bytes on Osaka for the first valid fixture.
+
+| Build | Variable ABI | Fixed ABI | Protocol |
+| --- | ---: | ---: | ---: |
+| Fe | 77,282 / 18,927 | 77,013 / 18,778 | 76,785 / 17,794 |
+| Core Solidity (Sonatina, `-O 2`) | 112,077 / 3,335 | | 110,208 / 3,205 |
+| Core Solidity (Sonatina, `SPHINCS_OPTIMIZE_RUNS=max`) | | | 102,616 / 10,647 |
+| Core Solidity (Yul) | 137,453 / 3,853 | | 128,291 / 3,140 |
+| Classic Solidity | 220,532 / 2,545 | | 219,902 / 2,303 |
+| [Upstream reference](verifiers/solidity/reference/sphincs-160/) | | 90,086 / 11,918 | |
+
+These measurements use Fe `c7602d3831` with Sonatina `05bf2ecd2` at `-O 2` and Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
+
 ## Public devnet admission
 
 On 15 December 2026, each build of `LeanSphincsEip8141` was deployed on `hegota-devnet-0` (chain ID 705632405). The initial transactions requested 90,000 gas for a PROOF frame targeting the deployed verifier and 10,000 gas for the account's VERIFY frame. The account checked the claim against the transaction signature hash before approving a transfer in the SENDER frame.
