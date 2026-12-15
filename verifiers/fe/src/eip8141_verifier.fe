@@ -58,6 +58,12 @@ impl ByteCursor for RawCalldataCursor {
 
     #[arithmetic(unchecked)]
     #[inline(always)]
+    fn copy_to_memory(self, dest: *u8, len: usize) {
+        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.start, len: len as u256) }
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
     fn advance(self, delta: usize) -> Self {
         Self { start: self.start + delta as u256, len: self.len }
     }
@@ -110,7 +116,7 @@ pub fn verify_protocol_input(input: MemSpan) -> bool {
             len: sphincs_v2::SIGNATURE_LEN,
         )
     }
-    sphincs_v2::verify_slices(
+    sphincs_v2::verify_slices_compact(
         public_key: pk_span,
         message: PaddedMessage32 { word: msg_word },
         signature: MemCursor::from_span(span: sig_span),
@@ -133,7 +139,7 @@ pub contract LeanSphincsEip8141 {
             if pk_buf.keccak(len: sphincs_v2::PUBLIC_KEY_LEN) != cd.word_at(0) {
                 revert_empty()
             }
-            let ok = sphincs_v2::verify_slices(
+            let ok = sphincs_v2::verify_slices_const(
                 public_key: RawCalldataSlice<{ sphincs_v2::PUBLIC_KEY_LEN }> {
                     start: PROTOCOL_PK_OFFSET as u256,
                 },

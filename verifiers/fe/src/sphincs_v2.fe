@@ -3,7 +3,7 @@
 
 use core::MemSpan
 use ingot::lean_sphincs::{self, SphincsParams}
-use ingot::primitives::{ByteCursor, ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{ByteCursor, ByteSlice, Digest, LeafBuf, Scratch, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
 // 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
@@ -67,12 +67,62 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
+#[inline(always)]
 pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     public_key: K,
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S>(public_key, message, signature)
+    lean_sphincs::verify_with<Parameters, K, M, S, 7>(public_key, message, signature)
+}
+
+#[inline(always)]
+pub(ingot) fn verify_slices_const<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: S,
+) -> bool {
+    lean_sphincs::verify_with<Parameters, K, M, S, 9>(public_key, message, signature)
+}
+
+#[inline(always)]
+pub(ingot) fn verify_slices_with_canonical<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+    public_key: K,
+    message: M,
+    is_canonical: bool,
+    canonical_signature: S,
+    dynamic_signature: S,
+) -> bool {
+    var work = Scratch<{ <Parameters as SphincsParams>::WORK_CAPACITY }>::new()
+    var compression = Scratch<{ <Parameters as SphincsParams>::COMPRESSION_CAPACITY }>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        if is_canonical {
+            lean_sphincs::verify_with_bufs<Parameters, K, M, S, 9>(
+                public_key,
+                message,
+                signature: canonical_signature,
+            )
+        } else {
+            lean_sphincs::verify_with_compact_bufs<Parameters, K, M, S>(
+                public_key,
+                message,
+                signature: dynamic_signature,
+            )
+        }
+    }
+}
+
+#[inline(never)]
+pub(ingot) fn verify_slices_compact<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: S,
+) -> bool {
+    var work = Scratch<{ <Parameters as SphincsParams>::WORK_CAPACITY }>::new()
+    var compression = Scratch<{ <Parameters as SphincsParams>::COMPRESSION_CAPACITY }>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        lean_sphincs::verify_with_compact_bufs<Parameters, K, M, S>(public_key, message, signature)
+    }
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {

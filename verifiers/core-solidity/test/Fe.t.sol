@@ -44,6 +44,31 @@ contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
     }
+
+    function testSphincsV2BytesNonCanonicalOffset() public {
+        address target = deploySphincsV2();
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        // Non-canonical ABI layout: insert an extra 32-byte gap before `signature` (offset 0x140 instead of 0x120; payload start 0x164 instead of 0x144).
+        bytes memory nonCanonical = bytes.concat(
+            bytes4(keccak256("verify(bytes,bytes,bytes)")),
+            abi.encode(uint256(0x60), uint256(0xc0), uint256(0x140)),
+            abi.encode(item.key.length),
+            item.key,
+            new bytes(32 - (item.key.length % 32)),
+            abi.encode(item.message.length),
+            item.message,
+            new bytes(32 - (item.message.length % 32)),
+            bytes32(uint256(0xdeadbeef)),
+            abi.encode(item.signature.length),
+            item.signature
+        );
+        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical bytes valid signature rejected");
+
+        nonCanonical[nonCanonical.length - 1] ^= 0x01;
+        (ok, ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical bytes mutated signature accepted");
+    }
 }
 
 contract FeSphincsEip8141Test is SphincsEip8141Vectors {
@@ -114,25 +139,26 @@ contract FeSphincsV1FixedTest is VerifierVectors {
     }
 }
 
+function fixed36Words(bytes memory key, bytes memory message)
+    pure
+    returns (bytes32 w0, bytes32 w1, bytes32 first, bytes32 last)
+{
+    require(key.length == 36 && message.length == 36, "wrong fixed ABI input length");
+    assembly ("memory-safe") {
+        w0 := shl(112, shr(112, mload(add(key, 32))))
+        w1 := shl(112, shr(112, mload(add(key, 50))))
+        first := mload(add(message, 32))
+        last := shl(224, shr(224, mload(add(message, 64))))
+    }
+}
+
 contract FeXmss144FixedTest is Xmss144Vectors {
     function deployXmss144() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanXmss144Verifier");
     }
 
     function verifyCall(Vector memory item) internal pure override returns (bytes memory) {
-        require(item.key.length == 36 && item.message.length == 36, "wrong fixed ABI input length");
-        bytes memory key = item.key;
-        bytes memory message = item.message;
-        bytes32 root;
-        bytes32 param;
-        bytes32 first;
-        bytes32 last;
-        assembly ("memory-safe") {
-            root := shl(112, shr(112, mload(add(key, 32))))
-            param := shl(112, shr(112, mload(add(key, 50))))
-            first := mload(add(message, 32))
-            last := shl(224, shr(224, mload(add(message, 64))))
-        }
+        (bytes32 root, bytes32 param, bytes32 first, bytes32 last) = fixed36Words(item.key, item.message);
         return abi.encodeCall(Fixed36Verifier.verify, (root, param, first, last, item.signature));
     }
 
@@ -143,18 +169,7 @@ contract FeXmss144FixedTest is Xmss144Vectors {
     function testXmss144DirtyPadding() public {
         address target = deployXmss144();
         Vector memory item = vector(fixtureFunctions("xmss_144"), 0, false);
-        bytes memory key = item.key;
-        bytes memory message = item.message;
-        bytes32 root;
-        bytes32 param;
-        bytes32 first;
-        bytes32 last;
-        assembly ("memory-safe") {
-            root := shl(112, shr(112, mload(add(key, 32))))
-            param := shl(112, shr(112, mload(add(key, 50))))
-            first := mload(add(message, 32))
-            last := shl(224, shr(224, mload(add(message, 64))))
-        }
+        (bytes32 root, bytes32 param, bytes32 first, bytes32 last) = fixed36Words(item.key, item.message);
         Fixed36Verifier verifier = Fixed36Verifier(target);
         require(verifier.verify(root, param, first, last, item.signature), "clean padding should pass");
         for (uint256 mask = 1; mask < 8; ++mask) {
@@ -172,19 +187,7 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
     }
 
     function verifyCall(Vector memory item) internal pure override returns (bytes memory) {
-        require(item.key.length == 36 && item.message.length == 36, "wrong fixed ABI input length");
-        bytes memory key = item.key;
-        bytes memory message = item.message;
-        bytes32 seed;
-        bytes32 root;
-        bytes32 first;
-        bytes32 last;
-        assembly ("memory-safe") {
-            seed := shl(112, shr(112, mload(add(key, 32))))
-            root := shl(112, shr(112, mload(add(key, 50))))
-            first := mload(add(message, 32))
-            last := shl(224, shr(224, mload(add(message, 64))))
-        }
+        (bytes32 seed, bytes32 root, bytes32 first, bytes32 last) = fixed36Words(item.key, item.message);
         return abi.encodeCall(Fixed36Verifier.verify, (seed, root, first, last, item.signature));
     }
 
@@ -195,18 +198,7 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
     function testSphincsV2DirtyPadding() public {
         address target = deploySphincsV2();
         Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
-        bytes memory key = item.key;
-        bytes memory message = item.message;
-        bytes32 seed;
-        bytes32 root;
-        bytes32 first;
-        bytes32 last;
-        assembly ("memory-safe") {
-            seed := shl(112, shr(112, mload(add(key, 32))))
-            root := shl(112, shr(112, mload(add(key, 50))))
-            first := mload(add(message, 32))
-            last := shl(224, shr(224, mload(add(message, 64))))
-        }
+        (bytes32 seed, bytes32 root, bytes32 first, bytes32 last) = fixed36Words(item.key, item.message);
         Fixed36Verifier verifier = Fixed36Verifier(target);
         require(verifier.verify(seed, root, first, last, item.signature), "clean padding should pass");
         for (uint256 mask = 1; mask < 8; ++mask) {
@@ -215,5 +207,22 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
             bytes32 dirtyLast = (mask & 4) != 0 ? (last | bytes32(uint256(1))) : last;
             require(!verifier.verify(dirtySeed, dirtyRoot, first, dirtyLast, item.signature), "dirty padding accepted");
         }
+    }
+
+    function testSphincsV2NonCanonicalOffset() public {
+        address target = deploySphincsV2();
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        (bytes32 seed, bytes32 root, bytes32 first, bytes32 last) = fixed36Words(item.key, item.message);
+        bytes memory nonCanonical = bytes.concat(
+            Fixed36Verifier.verify.selector,
+            abi.encode(seed, root, first, last, uint256(0xc0), bytes32(uint256(0xdeadbeef)), item.signature.length),
+            item.signature
+        );
+        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical valid signature rejected");
+
+        nonCanonical[nonCanonical.length - 1] ^= 0x01;
+        (ok, ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical mutated signature accepted");
     }
 }
