@@ -510,3 +510,246 @@ abstract contract SphincsEip8141Vectors is VerifierVectors {
         }
     }
 }
+
+abstract contract Sphincs160Vectors is VerifierVectors {
+    function deploySphincs160() internal virtual returns (address);
+
+    function testSphincs160KnownAnswers() public {
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        require(fixtures.length == 52, "unexpected sphincs-160 fixture count");
+        require(replay(deploySphincs160(), fixtures, 50, false) == 16, "wrong acceptance count");
+    }
+
+    function testSphincs160Mutations0() public {
+        mutations(0);
+    }
+
+    function testSphincs160Mutations1() public {
+        mutations(1);
+    }
+
+    function testSphincs160Mutations2() public {
+        mutations(2);
+    }
+
+    function testSphincs160Mutations3() public {
+        mutations(3);
+    }
+
+    function mutations(uint256 index) private {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), index, false);
+        item.accepted = false;
+        flipAllBits(target, item, item.key, "sphincs160 key");
+        flipAllBits(target, item, item.message, "sphincs160 message");
+        for (uint256 i; i < item.signature.length; ++i) {
+            rejectFlip(target, item, item.signature, i, i % 8, "sphincs160 signature");
+        }
+
+        uint256[3] memory heights = [uint256(5), 5, 20];
+        uint256 offset = 20 * (1 + 17 * (1 + 10));
+        for (uint256 layer; layer < heights.length; ++layer) {
+            for (uint256 i; i < 4; ++i) {
+                for (uint256 bit; bit < 8; ++bit) {
+                    rejectFlip(target, item, item.signature, offset + i, bit, "sphincs160 counter");
+                }
+            }
+            offset += 4 + (40 + heights[layer]) * 20;
+        }
+        require(offset == item.signature.length, "wrong sphincs160 mutation coverage");
+        badLengths(target, item, true);
+    }
+
+    function testSphincs160LeanMutations() public {
+        address target = deploySphincs160();
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        Vector memory standard = vector(fixtures, 37, false);
+        bytes memory reversed = new bytes(standard.message.length);
+        for (uint256 i; i < reversed.length; ++i) {
+            reversed[i] = standard.message[reversed.length - 1 - i];
+        }
+        expect(target, Vector(standard.key, reversed, standard.signature, false), "sphincs160 reversed message", 37);
+        standard.accepted = false;
+        rejectFlip(target, standard, standard.signature, standard.signature.length - 1, 0, "sphincs160 last path byte");
+        badLengths(target, vector(fixtures, 38, false), true);
+    }
+
+    function testSphincs160Gas() public {
+        measure(deploySphincs160(), vector(fixtureFunctions("sphincs_160"), 0, false), "leanSPHINCS (sphincs-160) gas");
+    }
+}
+
+abstract contract Sphincs160Eip8141Vectors is VerifierVectors {
+    uint256 private constant EIP8141_VALID = 41;
+    uint256 private constant EIP8141_TOP_LEAF_FFFFF = 44;
+    uint256 private constant EIP8141_NONZERO_PADDING = 45;
+    uint256 private constant EIP8141_ROOT_BIT159 = 49;
+    uint256 private constant PROTOCOL_INPUT_LENGTH = 6876;
+
+    function deploySphincs160Eip8141() internal virtual returns (address);
+
+    function protocolInput(Vector memory item) internal pure returns (bytes memory) {
+        require(item.key.length == 40 && item.message.length == 40 && item.signature.length == 6772, "bad vector");
+        bytes32 keyHash = keccak256(item.key);
+        bytes32 msgWord;
+        bytes memory msgBuf = item.message;
+        assembly ("memory-safe") {
+            msgWord := mload(add(msgBuf, 32))
+        }
+        return abi.encodePacked(keyHash, msgWord, item.key, item.signature);
+    }
+
+    function expectProtocol(address target, bytes memory input, bool expected, string memory label, uint256 index)
+        internal
+        view
+    {
+        uint256 freePointer;
+        assembly ("memory-safe") {
+            freePointer := mload(0x40)
+        }
+        bool ok;
+        uint256 retSize;
+        assembly ("memory-safe") {
+            ok := staticcall(gas(), target, add(input, 32), mload(input), 0, 0)
+            retSize := returndatasize()
+            mstore(0x40, freePointer)
+        }
+        if (ok != expected || retSize != 0) {
+            revert UnexpectedVerification(label, index, expected);
+        }
+    }
+
+    function testSphincs160Eip8141Valid() public {
+        address target = deploySphincs160Eip8141();
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        for (uint256 i = EIP8141_VALID; i <= EIP8141_TOP_LEAF_FFFFF; ++i) {
+            Vector memory item = vector(fixtures, i, false);
+            require(item.accepted, "expected valid sphincs160 eip8141 vector");
+            expectProtocol(target, protocolInput(item), true, "eip8141-160 valid", i);
+        }
+    }
+
+    function testSphincs160Eip8141WrongKeyHash() public {
+        address target = deploySphincs160Eip8141();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), EIP8141_VALID, false);
+        bytes memory validInput = protocolInput(item);
+
+        validInput[0] ^= 0x01;
+        expectProtocol(target, validInput, false, "eip8141-160 key top byte", 0);
+        validInput[0] ^= 0x01;
+        validInput[31] ^= 0x01;
+        expectProtocol(target, validInput, false, "eip8141-160 key low byte", 31);
+        validInput[31] ^= 0x01;
+
+        bytes memory addrKey = protocolInput(item);
+        for (uint256 i; i < 12; ++i) {
+            addrKey[i] = 0;
+        }
+        expectProtocol(target, addrKey, false, "eip8141-160 address as key", 0);
+
+        bytes memory pkPrefixKey = protocolInput(item);
+        for (uint256 i; i < 32; ++i) {
+            pkPrefixKey[i] = item.key[i];
+        }
+        expectProtocol(target, pkPrefixKey, false, "eip8141-160 pk prefix as key", 0);
+
+        Vector memory other = vector(fixtureFunctions("sphincs_160"), EIP8141_TOP_LEAF_FFFFF, false);
+        bytes32 otherHash = keccak256(other.key);
+        bytes memory wrongHash = protocolInput(item);
+        assembly ("memory-safe") {
+            mstore(add(wrongHash, 32), otherHash)
+        }
+        expectProtocol(target, wrongHash, false, "eip8141-160 other key hash", 0);
+    }
+
+    function testSphincs160Eip8141WrongLength() public {
+        address target = deploySphincs160Eip8141();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), EIP8141_VALID, false);
+        bytes memory validInput = protocolInput(item);
+        require(validInput.length == PROTOCOL_INPUT_LENGTH, "wrong protocol input length");
+
+        expectProtocol(target, new bytes(0), false, "eip8141-160 empty", 0);
+        expectProtocol(target, sliceCopy(validInput, 64), false, "eip8141-160 claim only", 64);
+        expectProtocol(target, sliceCopy(validInput, 104), false, "eip8141-160 no sig", 104);
+        bytes memory sigAlone = abi.encodePacked(sliceCopy(validInput, 64), item.signature);
+        expectProtocol(target, sigAlone, false, "eip8141-160 signature alone", sigAlone.length);
+        expectProtocol(target, sliceCopy(validInput, PROTOCOL_INPUT_LENGTH - 1), false, "eip8141-160 short", 6875);
+        expectProtocol(target, bytes.concat(validInput, hex"00"), false, "eip8141-160 long", 6877);
+    }
+
+    function testSphincs160Eip8141PublicKeyAfterSignature() public {
+        address target = deploySphincs160Eip8141();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), EIP8141_VALID, false);
+        bytes32 keyHash = keccak256(item.key);
+        bytes32 msgWord;
+        bytes memory msgBuf = item.message;
+        assembly ("memory-safe") {
+            msgWord := mload(add(msgBuf, 32))
+        }
+        bytes memory pkLast = abi.encodePacked(keyHash, msgWord, item.signature, item.key);
+        require(pkLast.length == PROTOCOL_INPUT_LENGTH, "wrong pkLast length");
+        expectProtocol(target, pkLast, false, "eip8141-160 pk after signature", 0);
+    }
+
+    function testSphincs160Eip8141CorruptedSignatureAndPadding() public {
+        address target = deploySphincs160Eip8141();
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        Vector memory item = vector(fixtures, EIP8141_VALID, false);
+        bytes memory input = protocolInput(item);
+
+        uint256[10] memory offsets =
+            [uint256(104), 124, 3863, 3864, 4667, 4767, 4768, 5671, 5672, PROTOCOL_INPUT_LENGTH - 1];
+        for (uint256 i; i < offsets.length; ++i) {
+            uint256 pos = offsets[i];
+            input[pos] ^= 0x01;
+            expectProtocol(target, input, false, "eip8141-160 corrupted sig", pos);
+            input[pos] ^= 0x01;
+        }
+
+        input[32] ^= 0x01;
+        expectProtocol(target, input, false, "eip8141-160 wrong msg", 32);
+        input[32] ^= 0x01;
+
+        bytes memory zeroSig = protocolInput(item);
+        for (uint256 i = 104; i < PROTOCOL_INPUT_LENGTH; ++i) {
+            zeroSig[i] = 0x00;
+        }
+        expectProtocol(target, zeroSig, false, "eip8141-160 zero sig", 0);
+
+        bytes memory maxSig = protocolInput(item);
+        for (uint256 i = 104; i < PROTOCOL_INPUT_LENGTH; ++i) {
+            maxSig[i] = 0xff;
+        }
+        expectProtocol(target, maxSig, false, "eip8141-160 max sig", 0);
+
+        for (uint256 i = EIP8141_NONZERO_PADDING; i <= EIP8141_ROOT_BIT159; ++i) {
+            Vector memory bad = vector(fixtures, i, false);
+            require(!bad.accepted, "expected invalid sphincs160 eip8141 vector");
+            expectProtocol(target, protocolInput(bad), false, "eip8141-160 invalid fixture", i);
+        }
+    }
+
+    function testSphincs160Eip8141Gas() public {
+        address target = deploySphincs160Eip8141();
+        require(target.code.length != 0, "verifier has no code");
+        bytes memory input = protocolInput(vector(fixtureFunctions("sphincs_160"), EIP8141_VALID, false));
+        uint256 used;
+        bool ok;
+        uint256 retSize;
+        assembly ("memory-safe") {
+            let start := gas()
+            ok := staticcall(gas(), target, add(input, 32), mload(input), 0, 0)
+            used := sub(start, gas())
+            retSize := returndatasize()
+        }
+        require(ok && retSize == 0, "protocol gas sample did not verify");
+        emit log_named_uint("leanSPHINCS (sphincs-160, EIP-8141 protocol verifier) gas", used);
+    }
+
+    function sliceCopy(bytes memory value, uint256 length) private pure returns (bytes memory result) {
+        result = new bytes(length);
+        assembly ("memory-safe") {
+            mcopy(add(result, 32), add(value, 32), length)
+        }
+    }
+}

@@ -7,7 +7,9 @@ import {
     Xmss144Vectors,
     SphincsV1Vectors,
     SphincsV2Vectors,
-    SphincsEip8141Vectors
+    SphincsEip8141Vectors,
+    Sphincs160Vectors,
+    Sphincs160Eip8141Vectors
 } from "verifier-tests/VerifierVectors.sol";
 
 library CoreSolidity {
@@ -51,6 +53,18 @@ contract YulSphincsEip8141Test is SphincsEip8141Vectors {
     }
 }
 
+contract YulSphincs160Test is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "yul", "LeanSphincs160");
+    }
+}
+
+contract YulSphincs160Eip8141Test is Sphincs160Eip8141Vectors {
+    function deploySphincs160Eip8141() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "yul", "LeanSphincs160Eip8141");
+    }
+}
+
 contract SonatinaXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
         return CoreSolidity.deploy(vm, "sonatina", "LeanXmss");
@@ -78,6 +92,18 @@ contract SonatinaSphincsV2Test is SphincsV2Vectors {
 contract SonatinaSphincsEip8141Test is SphincsEip8141Vectors {
     function deploySphincsEip8141() internal override returns (address) {
         return CoreSolidity.deploy(vm, "sonatina", "LeanSphincsEip8141");
+    }
+}
+
+contract SonatinaSphincs160Test is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "sonatina", "LeanSphincs160");
+    }
+}
+
+contract SonatinaSphincs160Eip8141Test is Sphincs160Eip8141Vectors {
+    function deploySphincs160Eip8141() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "sonatina", "LeanSphincs160Eip8141");
     }
 }
 

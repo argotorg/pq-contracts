@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use core::{MemBuffer, MemSpan}
+use ingot::lean_sphincs::SphincsParams
+use ingot::sphincs_160::{Parameters, verify}
+use ingot::sphincs_160_vectors::{SPHINCS_160_CASES, sphincs_160_case}
+
+const LEAN_STANDARD: usize = 37
+const LEAN_HIGH_INDEX: usize = 38
+const EIP8141_VALID: usize = 41
+
+#[test]
+fn sphincs_160_matches_all_known_answers() {
+    // §A.3: layer, 64-bit tree, tag and three 32-bit address fields.
+    core::assert(Parameters::address(layer: 2, tree: 0x0123456789abcdef, tag: 3, keypair: 4, word2: 5, word3: 6)
+        == 0x020123456789abcdef03000000040000000500000006 << 80)
+
+    var accepted: usize = 0
+    var rejected: usize = 0
+    for index in 0..SPHINCS_160_CASES {
+        let (key_bytes, message_bytes, sig_bytes, expected) = sphincs_160_case(index)
+        let public_key = key_bytes.span()
+        let message = message_bytes.span()
+        let signature = sig_bytes.span()
+        core::assert(verify(public_key, message, signature) == expected)
+        if expected { accepted += 1 } else { rejected += 1 }
+    }
+    core::assert(accepted == 16 && rejected == 34)
+
+    let (key_bytes, message_bytes, sig_bytes, _) = sphincs_160_case(index: LEAN_STANDARD)
+    let public_key = key_bytes.span()
+    let message = message_bytes.span()
+    var reversed = MemBuffer::new(message.len())
+    for i in 0..message.len() { reversed[i] = message[message.len() - 1 - i] }
+    core::assert(!verify(public_key, message: reversed.span(), signature: sig_bytes.span()))
+    var signature = MemBuffer::try_from_span(sig_bytes.span()).unwrap()
+    reject_signature_flip(public_key, message, mut signature, index: sig_bytes.len() - 1, mask: 1)
+
+    let (key_bytes, message_bytes, sig_bytes, _) = sphincs_160_case(index: LEAN_HIGH_INDEX)
+    check_lengths(
+        public_key: key_bytes.span(),
+        message: message_bytes.span(),
+        signature: sig_bytes.span(),
+    )
+
+    // Replay 15 structural single-bit-flip rejection positions across pk, msg, FORS, and layers.
+    let (lv_key_bytes, lv_msg_bytes, lv_sig_bytes, _) = sphincs_160_case(index: EIP8141_VALID)
+    let lv_key = lv_key_bytes.span()
+    let lv_msg = lv_msg_bytes.span()
+    let lv_sig = lv_sig_bytes.span()
+    var lv_key_mut = MemBuffer::try_from_span(lv_key).unwrap()
+    lv_key_mut[0] ^= 1
+    core::assert(!verify(public_key: lv_key_mut.span(), message: lv_msg, signature: lv_sig))
+    lv_key_mut[0] ^= 1
+    lv_key_mut[Parameters::N] ^= 1
+    core::assert(!verify(public_key: lv_key_mut.span(), message: lv_msg, signature: lv_sig))
+    var lv_msg_mut = MemBuffer::try_from_span(lv_msg).unwrap()
+    lv_msg_mut[0] ^= 1
+    core::assert(!verify(public_key: lv_key, message: lv_msg_mut.span(), signature: lv_sig))
+    var lv_sig_mut = MemBuffer::try_from_span(lv_sig).unwrap()
+    reject_signature_flip(public_key: lv_key, message: lv_msg, signature: mut lv_sig_mut, index: 0, mask: 1)
+    reject_signature_flip(public_key: lv_key, message: lv_msg, signature: mut lv_sig_mut, index: Parameters::N, mask: 1)
+    reject_signature_flip(
+        public_key: lv_key,
+        message: lv_msg,
+        signature: mut lv_sig_mut,
+        index: Parameters::LAYERS_OFFSET - 1,
+        mask: 1,
+    )
+    var lv_off = Parameters::LAYERS_OFFSET
+    for layer in 0..Parameters::LAYERS {
+        let end = lv_off + Parameters::WOTS_LEN + Parameters::LAYER_HEIGHTS[layer] * Parameters::N
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: lv_off + Parameters::COUNTER_LEN - 1,
+            mask: 1,
+        )
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: lv_off + Parameters::WOTS_LEN - 1,
+            mask: 1,
+        )
+        reject_signature_flip(
+            public_key: lv_key,
+            message: lv_msg,
+            signature: mut lv_sig_mut,
+            index: end - 1,
+            mask: 1,
+        )
+        lv_off = end
+    }
+}
+
+#[test]
+fn sphincs_160_mutations_0_fields() { check_case_field_mutations(index: 0) }
+#[test]
+fn sphincs_160_mutations_0_sig_0() { check_case_sig_mutations(index: 0, start: 0, end: 2257) }
+#[test]
+fn sphincs_160_mutations_0_sig_1() { check_case_sig_mutations(index: 0, start: 2257, end: 4514) }
+#[test]
+fn sphincs_160_mutations_0_sig_2() { check_case_sig_mutations(index: 0, start: 4514, end: 6772) }
+
+#[test]
+fn sphincs_160_mutations_1_fields() { check_case_field_mutations(index: 1) }
+#[test]
+fn sphincs_160_mutations_1_sig_0() { check_case_sig_mutations(index: 1, start: 0, end: 2257) }
+#[test]
+fn sphincs_160_mutations_1_sig_1() { check_case_sig_mutations(index: 1, start: 2257, end: 4514) }
+#[test]
+fn sphincs_160_mutations_1_sig_2() { check_case_sig_mutations(index: 1, start: 4514, end: 6772) }
+
+#[test]
+fn sphincs_160_mutations_2_fields() { check_case_field_mutations(index: 2) }
+#[test]
+fn sphincs_160_mutations_2_sig_0() { check_case_sig_mutations(index: 2, start: 0, end: 2257) }
+#[test]
+fn sphincs_160_mutations_2_sig_1() { check_case_sig_mutations(index: 2, start: 2257, end: 4514) }
+#[test]
+fn sphincs_160_mutations_2_sig_2() { check_case_sig_mutations(index: 2, start: 4514, end: 6772) }
+
+#[test]
+fn sphincs_160_mutations_3_fields() { check_case_field_mutations(index: 3) }
+#[test]
+fn sphincs_160_mutations_3_sig_0() { check_case_sig_mutations(index: 3, start: 0, end: 2257) }
+#[test]
+fn sphincs_160_mutations_3_sig_1() { check_case_sig_mutations(index: 3, start: 2257, end: 4514) }
+#[test]
+fn sphincs_160_mutations_3_sig_2() { check_case_sig_mutations(index: 3, start: 4514, end: 6772) }
+
+fn check_case_field_mutations(index: usize) {
+    let (key_bytes, message_bytes, sig_bytes, _) = sphincs_160_case(index)
+    let public_key = key_bytes.span()
+    let message = message_bytes.span()
+    let signature = sig_bytes.span()
+    var changed_key = MemBuffer::try_from_span(public_key).unwrap()
+    var changed_message = MemBuffer::try_from_span(message).unwrap()
+    for i in 0..public_key.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_key[i] ^= mask
+            core::assert(!verify(public_key: changed_key.span(), message, signature))
+            changed_key[i] ^= mask
+        }
+    }
+    for i in 0..message.len() {
+        for bit in 0..8 {
+            let shift: u8 = bit.downcast_unchecked()
+            let mask: u8 = 1 << shift
+            changed_message[i] ^= mask
+            core::assert(!verify(public_key, message: changed_message.span(), signature))
+            changed_message[i] ^= mask
+        }
+    }
+    var changed = MemBuffer::try_from_span(signature).unwrap()
+    var offset = Parameters::LAYERS_OFFSET
+    for layer in 0..Parameters::LAYERS {
+        for byte in 0..Parameters::COUNTER_LEN {
+            for bit in 0..8 {
+                let shift: u8 = bit.downcast_unchecked()
+                let mask: u8 = 1 << shift
+                reject_signature_flip(
+                    public_key,
+                    message,
+                    signature: mut changed,
+                    index: offset + byte,
+                    mask,
+                )
+            }
+        }
+        offset += Parameters::WOTS_LEN + Parameters::LAYER_HEIGHTS[layer] * Parameters::N
+    }
+    check_lengths(public_key, message, signature)
+}
+
+fn check_case_sig_mutations(index: usize, start: usize, end: usize) {
+    let (key_bytes, message_bytes, sig_bytes, _) = sphincs_160_case(index)
+    let public_key = key_bytes.span()
+    let message = message_bytes.span()
+    var changed = MemBuffer::try_from_span(sig_bytes.span()).unwrap()
+    for i in start..end {
+        let shift: u8 = (i % 8).downcast_unchecked()
+        let mask: u8 = 1 << shift
+        reject_signature_flip(public_key, message, signature: mut changed, index: i, mask)
+    }
+}
+
+fn reject_signature_flip(
+    public_key: MemSpan,
+    message: MemSpan,
+    signature: mut MemBuffer,
+    index: usize,
+    mask: u8,
+) {
+    signature[index] ^= mask
+    core::assert(!verify(public_key, message, signature: signature.span()))
+    signature[index] ^= mask
+}
+
+fn check_lengths(public_key: MemSpan, message: MemSpan, signature: MemSpan) {
+    core::assert(!verify(public_key: public_key.head(public_key.len() - 1), message, signature))
+    core::assert(!verify(public_key, message: message.head(message.len() - 1), signature))
+    core::assert(!verify(public_key, message, signature: signature.head(signature.len() - 1)))
+    var long = MemBuffer::new(signature.len() + 1)
+    long.copy_from(dest_offset: 0, signature)
+    core::assert(!verify(public_key, message, signature: long.span()))
+}

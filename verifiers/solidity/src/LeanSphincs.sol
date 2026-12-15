@@ -22,7 +22,7 @@ abstract contract LeanSphincs is HashSigVerifier {
 
     // Single scratch buffer layout:
     //   [0..160)   message digest (up to 132 B + 28 B MSTORE slack), then short tweakable hashes
-    //              P (n) || ADRS (adrsLen) || payload (up to 2*n, max 76..80 B + slack <= 112 B)
+    //              P (n) || ADRS (adrsLen) || payload (up to 2*n, max 76..82 B + slack <= 114 B)
     //   [160..)    shared compression input: FORS_ROOTS (prefix + k*n), then WOTS_PK (prefix + v*n)
     uint256 private constant COMPRESS_BASE = 160;
 
@@ -84,7 +84,7 @@ abstract contract LeanSphincs is HashSigVerifier {
         uint256 tree;
         uint256 leaf;
         uint256 index;
-        // Bound: forsBits in {160, 240}, treeBits in {18, 23}, h0 in {5, 8}.
+        // Bound: forsBits in {160, 176, 240}, treeBits in {18, 23, 25}, h0 in {5, 8}.
         unchecked {
             uint256 forsBits = _wholeBytes(_forsTrees() * FORS_HEIGHT);
             uint256 treeFieldBits = _wholeBytes(treeBits);
@@ -245,7 +245,7 @@ abstract contract LeanSphincs is HashSigVerifier {
     ) internal pure override returns (Digest) {
         uint256 n = _width();
         uint256 adrsLen = _addressLength();
-        // Bound: tree tag is already packed in treeBase; height <= 18, index < 2^18.
+        // Bound: tree tag is already packed in treeBase; height <= 20, index < 2^20.
         unchecked {
             uint256 prefixLen = n + adrsLen;
             uint256 adrsShift = (32 - adrsLen) << 3;
@@ -459,5 +459,110 @@ contract LeanSphincsEip8141 is LeanSphincsV2Base {
         bytes calldata pk = input[64:100];
         if (bytes32(input[0:32]) != keccak256(pk)) revert();
         if (!_verify(pk, input[32:64], input[100:5746])) revert();
+    }
+}
+
+/// @title LeanSphincs160Base
+/// @notice Upstream sphincs-160 leanSPHINCS core (ethereum/lean-sphincs@b8baf1b, PR #90:
+///         n=20, 22-byte ADRSc, layers [5,5,20], FORS 17x10, WOTS+C w=4 v=40 T=375).
+abstract contract LeanSphincs160Base is LeanSphincs {
+    function _width() internal pure override returns (uint256) {
+        return 20;
+    }
+
+    function _messageLength() internal pure virtual override returns (uint256) {
+        return 40;
+    }
+
+    function _addressLength() internal pure override returns (uint256) {
+        return 22;
+    }
+
+    function _forsTrees() internal pure override returns (uint256) {
+        return 17;
+    }
+
+    function _digitBits() internal pure override returns (uint256) {
+        return 4;
+    }
+
+    function _targetSum() internal pure override returns (uint256) {
+        return 375;
+    }
+
+    function _layerHeight(uint256 layer) internal pure override returns (uint256) {
+        return layer == 2 ? 20 : 5;
+    }
+
+    function _addressBase(uint256 layer, uint256 tree, uint256 keypair) internal pure override returns (uint256) {
+        unchecked {
+            return (layer << 248) | (tree << 184) | (keypair << 144);
+        }
+    }
+
+    // Framed 1-call message digest: Keccak256(R(20) || P(20) || root(20) || FRAME(20) || message(40)).
+    function _messageDigest(bytes memory scratch, Digest randomizer, Digest seed, Digest root, bytes calldata message)
+        internal
+        pure
+        virtual
+        override
+        returns (uint256 first, uint256 second)
+    {
+        HashScratch.write(scratch, 0, Digest.unwrap(randomizer));
+        HashScratch.write(scratch, 20, Digest.unwrap(seed));
+        HashScratch.write(scratch, 40, Digest.unwrap(root));
+        // 0x00 || 0x12 || "leanSPHINCS:160-v1" (20 bytes).
+        HashScratch.write(scratch, 60, bytes32(uint256(0x0000126c65616e535048494e43533a3136302d7631) << 96));
+        HashScratch.write(scratch, 80, bytes32(message[0:32]));
+        HashScratch.write(scratch, 112, bytes32(bytes8(message[32:40])));
+        first = uint256(HashScratch.keccak(scratch, 0, 120));
+        second = 0;
+    }
+}
+
+/// @title LeanSphincs160
+/// @notice sphincs-160 leanSPHINCS verifier with variable-length ABI (40-byte key and message).
+contract LeanSphincs160 is LeanSphincs160Base {
+    function verify(bytes calldata key, bytes calldata message, bytes calldata signature) external pure returns (bool) {
+        return _verify(key, message, signature);
+    }
+}
+
+/// @title LeanSphincs160Eip8141
+/// @notice Proposed sphincs-160 adaptation of the EIP-8141 protocol verifier interface:
+///         raw calldata = key (32 B) || msg (32 B) || pk (40 B) || signature (6,772 B).
+///         Succeeds with empty return data when key == keccak256(pk) and signature verifies
+///         msg || 0x0000000000000000 under pk; reverts on every invalid input or other length.
+contract LeanSphincs160Eip8141 is LeanSphincs160Base {
+    uint256 private constant PROTOCOL_INPUT_LENGTH = 6876;
+
+    function _messageLength() internal pure override returns (uint256) {
+        return 32;
+    }
+
+    // Framed 1-call message digest for 32-byte msg padded with eight trailing zero bytes.
+    function _messageDigest(bytes memory scratch, Digest randomizer, Digest seed, Digest root, bytes calldata message)
+        internal
+        pure
+        override
+        returns (uint256 first, uint256 second)
+    {
+        HashScratch.write(scratch, 0, Digest.unwrap(randomizer));
+        HashScratch.write(scratch, 20, Digest.unwrap(seed));
+        HashScratch.write(scratch, 40, Digest.unwrap(root));
+        // 0x00 || 0x12 || "leanSPHINCS:160-v1" (20 bytes).
+        HashScratch.write(scratch, 60, bytes32(uint256(0x0000126c65616e535048494e43533a3136302d7631) << 96));
+        HashScratch.write(scratch, 80, bytes32(message[0:32]));
+        HashScratch.write(scratch, 112, bytes32(0));
+        first = uint256(HashScratch.keccak(scratch, 0, 120));
+        second = 0;
+    }
+
+    fallback() external {
+        bytes calldata input = msg.data;
+        if (input.length != PROTOCOL_INPUT_LENGTH) revert();
+        bytes calldata pk = input[64:104];
+        if (bytes32(input[0:32]) != keccak256(pk)) revert();
+        if (!_verify(pk, input[32:64], input[104:6876])) revert();
     }
 }

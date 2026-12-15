@@ -51,7 +51,7 @@ This branch emits Yul or a [geas](https://github.com/fjl/geas) assembly listing,
 
 ## 2. A first account
 
-The lean account in [`account/`](../account/) holds one 32-byte claim key, which for leanSPHINCS is `keccak256` of the 36-byte public key. In a VERIFY frame it approves the transaction if a leanSPHINCS claim over the transaction's signature hash exists for that key.
+The lean account in [`account/`](../account/) holds one 32-byte claim key, which for leanSPHINCS is `keccak256` of the public key (36 bytes in the published EIP-8141 draft at `e03316d`; 40 bytes in the upstream `sphincs-160` profile at `b8baf1b`). In a VERIFY frame it approves the transaction if a leanSPHINCS claim over the transaction's signature hash exists for that key.
 
 Classic Solidity ([`LeanAccount.sol`](../account/solidity/LeanAccount.sol)):
 

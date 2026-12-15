@@ -102,6 +102,19 @@ library HashSig {
         }
     }
 
+    /// @notice Sum all 40 4-bit digits of the top 20 bytes of `digestWord` via SWAR.
+    function digitSum4_20(bytes32 digestWord) internal pure returns (uint256) {
+        // Bound: 8-bit sums <= 30, 16-bit lane sums <= 60, total across 10 lanes <= 600 < 65536.
+        // Product wraps modulo 2^256; bits 144..159 hold the exact carry-free sum of all 10 lanes.
+        unchecked {
+            uint256 d = uint256(digestWord) >> 96;
+            uint256 s = (d & 0x000f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f)
+                + ((d >> 4) & 0x000f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f);
+            s = (s + (s >> 8)) & 0x0000ff00ff00ff00ff00ff00ff00ff00ff00ff00ff;
+            return ((s * 0x000001000100010001000100010001000100010001) >> 144) & 0xffff;
+        }
+    }
+
     /// @notice Sum all 36 4-bit digits of the top 18 bytes of `digestWord` via SWAR.
     function digitSum4(bytes32 digestWord) internal pure returns (uint256) {
         // Bound: 8-bit sums <= 30, 16-bit lane sums <= 60, total across 9 lanes <= 540 < 65536.
@@ -164,6 +177,8 @@ abstract contract HashSigVerifier {
             sum = HashSig.digitSum2(digestWord);
         } else if (digitBits == 2 && chains == 72) {
             sum = HashSig.digitSum2_18(digestWord);
+        } else if (digitBits == 4 && chains == 40) {
+            sum = HashSig.digitSum4_20(digestWord);
         } else if (digitBits == 4 && chains == 36) {
             sum = HashSig.digitSum4(digestWord);
         } else {
@@ -176,7 +191,7 @@ abstract contract HashSigVerifier {
         }
         if (sum != targetSum) return (false, Digest.wrap(bytes32(0)));
 
-        // Bound: width in {16, 18}, digitBits in {2, 4}, chains <= 64, lastStep in {3, 15}.
+        // Bound: width in {16, 18, 20}, digitBits in {2, 4}, chains <= 72, lastStep in {3, 15}.
         // Caller verified startOffset + chains * width <= source.length and scratch capacity >= leafOffset + prefixLength + chains * width.
         unchecked {
             uint256 leafCursor = leafOffset + prefixLength;
