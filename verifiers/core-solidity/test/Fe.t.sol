@@ -216,4 +216,32 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
             require(!verifier.verify(dirtySeed, dirtyRoot, first, dirtyLast, item.signature), "dirty padding accepted");
         }
     }
+
+    function testSphincsV2NonCanonicalOffset() public {
+        address target = deploySphincsV2();
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        bytes memory key = item.key;
+        bytes memory message = item.message;
+        bytes32 seed;
+        bytes32 root;
+        bytes32 first;
+        bytes32 last;
+        assembly ("memory-safe") {
+            seed := shl(112, shr(112, mload(add(key, 32))))
+            root := shl(112, shr(112, mload(add(key, 50))))
+            first := mload(add(message, 32))
+            last := shl(224, shr(224, mload(add(message, 64))))
+        }
+        bytes memory nonCanonical = bytes.concat(
+            Fixed36Verifier.verify.selector,
+            abi.encode(seed, root, first, last, uint256(0xc0), bytes32(uint256(0xdeadbeef)), item.signature.length),
+            item.signature
+        );
+        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical valid signature rejected");
+
+        nonCanonical[nonCanonical.length - 1] ^= 0x01;
+        (ok, ret) = target.staticcall(nonCanonical);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical mutated signature accepted");
+    }
 }

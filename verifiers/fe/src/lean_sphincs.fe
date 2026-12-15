@@ -19,6 +19,7 @@ use ingot::primitives::{
     read_cursor_digest,
     read_slice_digest,
     wots_complete,
+    wots_complete_compact,
     write_ordered_pair,
 }
 
@@ -113,7 +114,15 @@ pub(ingot) trait SphincsParams {
         a: Self::H_MSG_INPUT_LEN,
         b: max(a: Self::TWO_NODE_INPUT, b: Self::ENCODING_INPUT),
     )
-    const COMPRESSION_CAPACITY: usize = max(a: Self::WOTS_PK_INPUT, b: Self::FORS_ROOTS_INPUT)
+    const WOTS_SIG_SCRATCH: usize = if Self::Wots::CHAINS * Self::Wots::N <= 700 {
+        32 + Self::Wots::CHAINS * Self::Wots::N
+    } else {
+        0
+    }
+    const COMPRESSION_CAPACITY: usize = max(
+        a: Self::WOTS_PK_INPUT + Self::WOTS_SIG_SCRATCH,
+        b: Self::FORS_ROOTS_INPUT,
+    )
 
     // Both FIPS 205 ADRS (32 B) and compressed ADRSc (22 B) place word2 and
     // word3 as the final two big-endian 32-bit words of the address.
@@ -266,7 +275,7 @@ fn digest_bits(digest: (u256, u256), offset: usize, width: usize) -> u64 {
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn fors_tree<S: SphincsParams, C: ByteCursor>(
+fn fors_tree<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
     fors_base: u256,
     leaf_index: u64,
     signature: mut C,
@@ -291,10 +300,10 @@ fn fors_tree<S: SphincsParams, C: ByteCursor>(
         signature.copy_to_memory(dest: work.ptr_at(offset: (S::PREFIX + S::PREFIX + n) - node_off), len: n)
         signature = signature.advance(delta: n)
         index >>= 1
-        // Keep up to 7 height-tagged address bases live across unrolled FORS trees
-        // so `fors_base | (level << 32)` is shared while keeping `DUP` headroom for
-        // `SWAP1`-free `BYTE` offset lookups.
-        let adrs_word = if level <= 7 {
+        // Keep height-tagged address bases live across unrolled FORS trees up to
+        // `HOIST_LEVELS` (7 with dynamic signature cursor, 9 with constant offsets)
+        // so `fors_base | (level << 32)` is shared without stack spills.
+        let adrs_word = if level <= HOIST_LEVELS {
             (fors_base | ((level as u256) << 32)) | (index as u256)
         } else {
             fors_base | (((level as u256) << 32) | (index as u256))
@@ -309,7 +318,7 @@ fn fors_tree<S: SphincsParams, C: ByteCursor>(
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn recover_fors<S: SphincsParams, C: ByteCursor>(
+fn recover_fors<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
     seed_tail: u256,
     tree: u64,
     keypair: u32,
@@ -338,7 +347,7 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
             let tree_number: u64 = opening.downcast_unchecked()
             let leaf_index = (tree_number << height_shift) | leaf_idx
 
-            let root = fors_tree<S, C>(fors_base, leaf_index, signature: mut signature)
+            let root = fors_tree<S, C, HOIST_LEVELS>(fors_base, leaf_index, signature: mut signature)
             comp.write_word(value: root.raw)
             comp = comp.advance(delta: S::Wots::N)
         }
@@ -349,7 +358,7 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
             let tree_number: u64 = opening.downcast_unchecked()
             let leaf_index = (tree_number << height_shift) | leaf_idx
 
-            let root = fors_tree<S, C>(fors_base, leaf_index, signature: mut signature)
+            let root = fors_tree<S, C, HOIST_LEVELS>(fors_base, leaf_index, signature: mut signature)
             comp.write_word(value: root.raw)
             comp = comp.advance(delta: S::Wots::N)
         }
@@ -416,11 +425,13 @@ fn verify_layer<S: SphincsParams, const LAYER: usize, const HEIGHT: usize, C: By
 }
 
 #[arithmetic(unchecked)]
-pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor>(
+#[inline(always)]
+pub(ingot) fn verify_with_bufs<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor, const HOIST_LEVELS: usize>(
     public_key: K,
     message: M,
     signature: C,
 ) -> bool
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
     where valid_sphincs(
         digest_len: S::Wots::N,
         message_len: S::MESSAGE_LEN,
@@ -451,16 +462,11 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteC
     let randomizer = read_cursor_digest<S::Wots::N, C>(cursor)
     cursor = cursor.advance(delta: S::Wots::N)
 
-    var work = Scratch<S::WORK_CAPACITY>::new()
-    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
-
-    let digest = with (WorkBuf = mut work) {
-        S::hash_msg(randomizer, seed, root, message)
-    }
+    let digest = S::hash_msg(randomizer, seed, root, message)
 
     // After H_msg finishes, stage `seed` once at offset 0 of both buffers.
-    work.write_digest(offset: 0, value: seed)
-    compression.write_digest(offset: 0, value: seed)
+    work.write_word(offset: 0, value: seed.raw)
+    compression.write_word(offset: 0, value: seed.raw)
     let seed_tail = seed_tail_word<S>(seed)
 
     let tree_end = 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES)
@@ -471,35 +477,212 @@ pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteC
     var index = (tree << bottom_height) | leaf
 
     let keypair: u32 = leaf.downcast_unchecked()
-    var current = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        recover_fors<S, C>(seed_tail, tree, keypair, digest, signature: mut cursor)
+    var current = recover_fors<S, C, HOIST_LEVELS>(seed_tail, tree, keypair, digest, signature: mut cursor)
+
+    let Option::Some(layer0) = verify_layer<S, 0, { S::LAYER_HEIGHTS[0] }, C>(
+        seed_tail,
+        current,
+        index: mut index,
+        cursor: mut cursor,
+    ) else { return false }
+    let Option::Some(layer1) = verify_layer<S, 1, { S::LAYER_HEIGHTS[1] }, C>(
+        seed_tail,
+        current: layer0,
+        index: mut index,
+        cursor: mut cursor,
+    ) else { return false }
+    let Option::Some(layer2) = verify_layer<S, 2, { S::LAYER_HEIGHTS[2] }, C>(
+        seed_tail,
+        current: layer1,
+        index: mut index,
+        cursor: mut cursor,
+    ) else { return false }
+    layer2 == root
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_with<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: C,
+) -> bool
+    where valid_sphincs(
+        digest_len: S::Wots::N,
+        message_len: S::MESSAGE_LEN,
+        address_len: S::ADDRESS_LEN,
+        fors_trees: S::FORS_TREES,
+        fors_height: S::FORS_HEIGHT,
+        layer_heights: S::LAYER_HEIGHTS,
+        digest_bytes: S::DIGEST_BYTES,
+        digest_calls: S::DIGEST_CALLS,
+        signature_len: S::SIGNATURE_LEN,
+        expected_signature_len: S::EXPECTED_SIGNATURE_LEN,
+        calls: S::VERIFY_CALLS,
+        expected_calls: S::EXPECTED_CALLS,
+        permutations: S::VERIFY_PERMUTATIONS,
+        expected_permutations: S::EXPECTED_PERMUTATIONS,
+    )
+{
+    var work = Scratch<S::WORK_CAPACITY>::new()
+    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        verify_with_bufs<S, K, M, C, 7>(public_key, message, signature)
+    }
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_with_const<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: C,
+) -> bool
+    where valid_sphincs(
+        digest_len: S::Wots::N,
+        message_len: S::MESSAGE_LEN,
+        address_len: S::ADDRESS_LEN,
+        fors_trees: S::FORS_TREES,
+        fors_height: S::FORS_HEIGHT,
+        layer_heights: S::LAYER_HEIGHTS,
+        digest_bytes: S::DIGEST_BYTES,
+        digest_calls: S::DIGEST_CALLS,
+        signature_len: S::SIGNATURE_LEN,
+        expected_signature_len: S::EXPECTED_SIGNATURE_LEN,
+        calls: S::VERIFY_CALLS,
+        expected_calls: S::EXPECTED_CALLS,
+        permutations: S::VERIFY_PERMUTATIONS,
+        expected_permutations: S::EXPECTED_PERMUTATIONS,
+    )
+{
+    var work = Scratch<S::WORK_CAPACITY>::new()
+    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        verify_with_bufs<S, K, M, C, 9>(public_key, message, signature)
+    }
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_with_compact_bufs<S: SphincsParams, K: ByteSlice, M: ByteSlice, C: ByteCursor>(
+    public_key: K,
+    message: M,
+    signature: C,
+) -> bool
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+    where valid_sphincs(
+        digest_len: S::Wots::N,
+        message_len: S::MESSAGE_LEN,
+        address_len: S::ADDRESS_LEN,
+        fors_trees: S::FORS_TREES,
+        fors_height: S::FORS_HEIGHT,
+        layer_heights: S::LAYER_HEIGHTS,
+        digest_bytes: S::DIGEST_BYTES,
+        digest_calls: S::DIGEST_CALLS,
+        signature_len: S::SIGNATURE_LEN,
+        expected_signature_len: S::EXPECTED_SIGNATURE_LEN,
+        calls: S::VERIFY_CALLS,
+        expected_calls: S::EXPECTED_CALLS,
+        permutations: S::VERIFY_PERMUTATIONS,
+        expected_permutations: S::EXPECTED_PERMUTATIONS,
+    )
+{
+    if public_key.len() != S::PUBLIC_KEY_LEN
+        || message.len() != S::MESSAGE_LEN
+        || signature.len() != S::SIGNATURE_LEN
+    {
+        return false
     }
 
-    let Option::Some(layer0) = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        verify_layer<S, 0, { S::LAYER_HEIGHTS[0] }, C>(
-            seed_tail,
-            current,
-            index: mut index,
-            cursor: mut cursor,
+    var cursor = signature
+    let seed = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: 0)
+    let root = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: S::Wots::N)
+    let randomizer = read_cursor_digest<S::Wots::N, C>(cursor)
+    cursor = cursor.advance(delta: S::Wots::N)
+
+    let digest = S::hash_msg(randomizer, seed, root, message)
+
+    work.write_word(offset: 0, value: seed.raw)
+    compression.write_word(offset: 0, value: seed.raw)
+    let seed_tail = seed_tail_word<S>(seed)
+
+    let tree_end = 8 * (S::FORS_DIGEST_BYTES + S::TREE_BYTES)
+    let tree = digest_bits(digest, offset: tree_end - S::TREE_BITS, width: S::TREE_BITS)
+    let leaf_end = tree_end + 8 * S::LEAF_BYTES
+    let leaf = digest_bits(digest, offset: leaf_end - S::BOTTOM_HEIGHT, width: S::BOTTOM_HEIGHT)
+    let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
+    var index = (tree << bottom_height) | leaf
+
+    let keypair: u32 = leaf.downcast_unchecked()
+    compression.write_word(
+        offset: S::Wots::N,
+        value: S::address_base(layer: 0, tree, tag: FORS_ROOTS, keypair),
+    )
+    let fors_domain = Domain<S> {
+        adrs_word_base: packed_adrs_base<S>(seed_tail, layer: 0, tree, tag: FORS_TREE, keypair),
+    }
+    let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
+    #[unroll(never)]
+    for opening in 0..S::FORS_TREES {
+        let leaf_idx = digest_bits(digest, offset: opening * S::FORS_HEIGHT, width: S::FORS_HEIGHT)
+        let tree_number: u64 = opening.downcast_unchecked()
+        let leaf_index = (tree_number << height_shift) | leaf_idx
+        let sk = read_cursor_digest<S::Wots::N, C>(cursor)
+        cursor = cursor.advance(delta: S::Wots::N)
+        work.write_word(offset: S::PREFIX, value: sk.raw)
+        work.write_word(offset: S::PREFIX - 32, value: fors_domain.adrs_word_base | (leaf_index as u256))
+        let fors_leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
+        let fors_root = merkle_fold<S::Wots::N, Domain<S>, C>(
+            domain: fors_domain,
+            leaf: fors_leaf,
+            leaf_index,
+            height: S::FORS_HEIGHT,
+            signature: mut cursor,
         )
-    } else { return false }
-    let Option::Some(layer1) = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        verify_layer<S, 1, { S::LAYER_HEIGHTS[1] }, C>(
-            seed_tail,
-            current: layer0,
-            index: mut index,
-            cursor: mut cursor,
+        compression.write_word(offset: S::PREFIX + (opening & 15) * S::Wots::N, value: fors_root.raw)
+    }
+    var current = Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
+
+    let heights = S::LAYER_HEIGHTS
+    #[unroll(never)]
+    for layer_idx in 0..3 {
+        let h = heights[layer_idx]
+        let shift: u64 = h.downcast_unchecked()
+        let mask: u64 = ((1 as u64) << shift) - 1
+        let leaf_index = index & mask
+        index >>= shift
+        let layer_tree = index
+        let layer: u32 = layer_idx.downcast_unchecked()
+        let kp: u32 = leaf_index.downcast_unchecked()
+
+        work.write_word(offset: S::Wots::N, value: S::address_base(layer, tree: layer_tree, tag: WOTS_ENC, keypair: kp))
+        work.write_word(offset: S::PREFIX, value: current.raw)
+        work.write_word(offset: S::ONE_NODE_INPUT, value: cursor.read_word_prefix())
+        cursor = cursor.advance(delta: S::COUNTER_LEN)
+        let enc_digest = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ENCODING_INPUT))
+
+        compression.write_word(offset: S::Wots::N, value: S::address_base(layer, tree: layer_tree, tag: WOTS_PK, keypair: kp))
+        work.write_word(offset: S::Wots::N, value: S::address_base(layer, tree: layer_tree, tag: WOTS_HASH, keypair: kp))
+        let wots_domain = WotsDomain<S> {}
+        let Option::Some(wots_leaf) = wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
+            digest: enc_digest,
+            signature: cursor,
+            domain: wots_domain,
+        ) else { return false }
+        cursor = cursor.advance(delta: S::Wots::CHAINS * S::Wots::N)
+
+        let tree_domain = Domain<S> {
+            adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: layer_tree, tag: TREE, keypair: 0),
+        }
+        current = merkle_fold<S::Wots::N, Domain<S>, C>(
+            domain: tree_domain,
+            leaf: wots_leaf,
+            leaf_index,
+            height: h,
+            signature: mut cursor,
         )
-    } else { return false }
-    let Option::Some(layer2) = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        verify_layer<S, 2, { S::LAYER_HEIGHTS[2] }, C>(
-            seed_tail,
-            current: layer1,
-            index: mut index,
-            cursor: mut cursor,
-        )
-    } else { return false }
-    layer2 == root
+    }
+    current == root
 }
 
 pub(ingot) fn verify<S: SphincsParams>(
@@ -524,9 +707,13 @@ pub(ingot) fn verify<S: SphincsParams>(
         expected_permutations: S::EXPECTED_PERMUTATIONS,
     )
 {
-    verify_with<S, MemSpan, MemSpan, MemCursor>(
-        public_key,
-        message,
-        signature: MemCursor::from_span(span: signature),
-    )
+    var work = Scratch<S::WORK_CAPACITY>::new()
+    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        verify_with_compact_bufs<S, MemSpan, MemSpan, MemCursor>(
+            public_key,
+            message,
+            signature: MemCursor::from_span(span: signature),
+        )
+    }
 }

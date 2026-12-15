@@ -166,6 +166,16 @@ impl<const CAP: usize> Scratch<CAP> {
     }
 
     #[inline(always)]
+    pub(ingot) fn read_word(self, offset: usize) -> u256 {
+        unsafe { self.buf.span().read_be_unchecked<u256>(offset) }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn ptr_at(mut self, offset: usize) -> *u8 {
+        ptr::offset_bytes(self.buf.ptr(), offset)
+    }
+
+    #[inline(always)]
     pub(ingot) fn write_digest<const N: usize>(mut self, offset: usize, value: Digest<N>) {
         self.write_word(offset, value: value.raw)
     }
@@ -216,6 +226,8 @@ impl LeafCursor {
 /// key and FORS root compression).
 pub(ingot) trait LeafBuf {
     fn write_word(mut self, offset: usize, value: u256)
+    fn read_word(self, offset: usize) -> u256
+    fn ptr_at(mut self, offset: usize) -> *u8
     fn cursor(mut self, offset: usize) -> LeafCursor
     fn keccak(self, len: usize) -> u256
 }
@@ -246,6 +258,16 @@ impl<const CAP: usize> LeafBuf for Scratch<CAP> {
     #[inline(always)]
     fn write_word(mut self, offset: usize, value: u256) {
         self.write_word(offset, value)
+    }
+
+    #[inline(always)]
+    fn read_word(self, offset: usize) -> u256 {
+        self.read_word(offset)
+    }
+
+    #[inline(always)]
+    fn ptr_at(mut self, offset: usize) -> *u8 {
+        self.ptr_at(offset)
     }
 
     #[inline(always)]
@@ -528,36 +550,105 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
         return Option::None
     }
     var rem = wots_normalize_digits<W>(digest)
-    var sig = signature
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
     let top_shift = (256 - W::DIGIT_BITS) as u256
     let step_shift = W::DIGIT_BITS as u256
-    #[unroll]
+    if W::CHAINS * W::N <= 700 {
+        let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
+        signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
+        #[unroll]
+        for chain in 0..W::CHAINS {
+            let digit: usize = (rem >> top_shift).downcast_truncate()
+            rem <<= step_shift
+            var value = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
+            if W::MAX_DIGIT == 15 {
+                domain.prepare_chain(chain)
+                value = chain_w16<W::N, H>(domain, chain, digit, value)
+            } else if W::MAX_DIGIT == 3 {
+                if digit < 3 {
+                    domain.prepare_chain(chain)
+                    value = chain_w4<W::N, H>(domain, chain, digit, value)
+                }
+            } else if digit < W::MAX_DIGIT {
+                domain.prepare_chain(chain)
+                var from = digit
+                loop {
+                    value = domain.step_hash(chain, from, value)
+                    from += 1
+                    if from >= W::MAX_DIGIT {
+                        break
+                    }
+                }
+            }
+            comp.write_word(value: value.raw)
+            comp = comp.advance(delta: W::N)
+        }
+    } else {
+        var sig = signature
+        #[unroll]
+        for chain in 0..W::CHAINS {
+            let digit: usize = (rem >> top_shift).downcast_truncate()
+            rem <<= step_shift
+            var value = read_cursor_digest<W::N, C>(cursor: sig)
+            if W::MAX_DIGIT == 15 {
+                domain.prepare_chain(chain)
+                value = chain_w16<W::N, H>(domain, chain, digit, value)
+            } else if W::MAX_DIGIT == 3 {
+                if digit < 3 {
+                    domain.prepare_chain(chain)
+                    value = chain_w4<W::N, H>(domain, chain, digit, value)
+                }
+            } else if digit < W::MAX_DIGIT {
+                domain.prepare_chain(chain)
+                var from = digit
+                loop {
+                    value = domain.step_hash(chain, from, value)
+                    from += 1
+                    if from >= W::MAX_DIGIT {
+                        break
+                    }
+                }
+            }
+            comp.write_word(value: value.raw)
+            comp = comp.advance(delta: W::N)
+            sig = sig.advance(delta: W::N)
+        }
+    }
+    Option::Some(
+        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
+    )
+}
+
+/// Compact rolled WOTS+C completion for cold/non-canonical fallback paths.
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
+    digest: Digest<W::N>,
+    signature: C,
+    domain: H,
+) -> Option<Digest<W::N>>
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+{
+    if wots_digit_sum<W>(digest) != W::TARGET_SUM {
+        return Option::None
+    }
+    var rem = wots_normalize_digits<W>(digest)
+    var sig = signature
+    let top_shift = (256 - W::DIGIT_BITS) as u256
+    let step_shift = W::DIGIT_BITS as u256
+    #[unroll(never)]
     for chain in 0..W::CHAINS {
         let digit: usize = (rem >> top_shift).downcast_truncate()
         rem <<= step_shift
         var value = read_cursor_digest<W::N, C>(cursor: sig)
-        if W::MAX_DIGIT == 15 {
+        if digit < W::MAX_DIGIT {
             domain.prepare_chain(chain)
-            value = chain_w16<W::N, H>(domain, chain, digit, value)
-        } else if W::MAX_DIGIT == 3 {
-            if digit < 3 {
-                domain.prepare_chain(chain)
-                value = chain_w4<W::N, H>(domain, chain, digit, value)
-            }
-        } else if digit < W::MAX_DIGIT {
-            domain.prepare_chain(chain)
-            var from = digit
-            loop {
+            #[unroll(never)]
+            for from in digit..W::MAX_DIGIT {
                 value = domain.step_hash(chain, from, value)
-                from += 1
-                if from >= W::MAX_DIGIT {
-                    break
-                }
             }
         }
-        comp.write_word(value: value.raw)
-        comp = comp.advance(delta: W::N)
+        compression.write_word(offset: COMPRESSION_OFFSET + (chain & 63) * W::N, value: value.raw)
         sig = sig.advance(delta: W::N)
     }
     Option::Some(
@@ -598,6 +689,7 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
 }
 
 #[arithmetic(unchecked)]
+#[inline(always)]
 pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     domain: H,
     leaf: Digest<N>,
@@ -609,16 +701,20 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
 {
     var node = leaf
     var index = leaf_index
-    let limit = height + 1
-    var level: usize = 1
-    while level < limit {
+    #[unroll(never)]
+    for level in 1..(height + 1) {
         let right_bit: usize = (index & 1).downcast_truncate()
-        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: signature, right_bit)
+        if right_bit == 0 {
+            work.write_word(offset: H::PREFIX, value: node.raw)
+            signature.copy_to_memory(dest: work.ptr_at(offset: H::PREFIX + N), len: N)
+        } else {
+            work.write_word(offset: H::PREFIX + N, value: node.raw)
+            signature.copy_to_memory(dest: work.ptr_at(offset: H::PREFIX), len: N)
+        }
         signature = signature.advance(delta: N)
         index >>= 1
         domain.write_node_adrs(height: level, index)
         node = Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
-        level += 1
     }
     node
 }
