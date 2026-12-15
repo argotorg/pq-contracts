@@ -73,7 +73,7 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S>(public_key, message, signature)
+    lean_sphincs::verify_with<Parameters, K, M, S, 7>(public_key, message, signature)
 }
 
 #[inline(always)]
@@ -82,7 +82,7 @@ pub(ingot) fn verify_slices_const<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with_const<Parameters, K, M, S>(public_key, message, signature)
+    lean_sphincs::verify_with<Parameters, K, M, S, 9>(public_key, message, signature)
 }
 
 #[inline(always)]

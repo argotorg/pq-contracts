@@ -15,7 +15,6 @@ use ingot::primitives::{
     wots_complete,
     wots_digit_sum,
     wots_normalize_digits,
-    write_ordered_pair,
     xmss_address,
 }
 

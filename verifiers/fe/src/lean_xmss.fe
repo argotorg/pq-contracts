@@ -20,7 +20,6 @@ use ingot::primitives::{
     read_cursor_digest,
     read_slice_digest,
     wots_complete,
-    write_ordered_pair,
 }
 
 // Address tag assignments (spec §A.4).

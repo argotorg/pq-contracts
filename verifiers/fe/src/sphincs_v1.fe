@@ -62,7 +62,7 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S>(public_key, message, signature)
+    lean_sphincs::verify_with<Parameters, K, M, S, 8>(public_key, message, signature)
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {

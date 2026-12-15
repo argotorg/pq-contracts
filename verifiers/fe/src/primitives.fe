@@ -361,6 +361,18 @@ impl<
     const LEAST_FIRST: bool = LEAST_FIRST
 }
 
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn wots_nibble_sum_and_words<W: WotsParams>(digest: Digest<W::N>) -> (usize, u256, u256) {
+    let d = digest.raw >> W::SHIFT_DOWN
+    let hi = (d >> 4) & W::MASK_4
+    let lo = d & W::MASK_4
+    let b = hi + lo
+    let h = (b + (b >> 8)) & W::MASK_BYTE_PAIRS
+    let total: usize = ((h.wrapping_mul(W::MUL_ONES_16) >> W::SUM_SHIFT_16) & 0xffff).downcast_truncate()
+    (total, hi, lo)
+}
+
 /// Sum of the `W::CHAINS` base-`2^W::DIGIT_BITS` digits in the top `W::N` bytes.
 /// Uses compile-time SWAR masks for 2-bit and 4-bit digits.
 #[arithmetic(unchecked)]
@@ -374,11 +386,7 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
         return total
     }
     if W::DIGIT_BITS == 4 && W::N % 2 == 0 {
-        let d = digest.raw >> W::SHIFT_DOWN
-        let b = (d & W::MASK_4) + ((d >> 4) & W::MASK_4)
-        let h = (b + (b >> 8)) & W::MASK_BYTE_PAIRS
-        let total: usize = ((h.wrapping_mul(W::MUL_ONES_16) >> W::SUM_SHIFT_16) & 0xffff).downcast_truncate()
-        return total
+        return wots_nibble_sum_and_words<W>(digest).0
     }
     var rem = digest.raw
     var sum: usize = 0
@@ -533,6 +541,39 @@ fn chain_w4<const N: usize, H: ChainStep<N>>(
     v
 }
 
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn complete_chain<W: WotsParams, H: ChainStep<W::N>>(
+    domain: H,
+    chain: usize,
+    digit: usize,
+    value: Digest<W::N>,
+) -> Digest<W::N>
+    uses (work: mut WorkBuf)
+{
+    var v = value
+    if W::MAX_DIGIT == 15 {
+        domain.prepare_chain(chain)
+        v = chain_w16<W::N, H>(domain, chain, digit, value: v)
+    } else if W::MAX_DIGIT == 3 {
+        if digit < 3 {
+            domain.prepare_chain(chain)
+            v = chain_w4<W::N, H>(domain, chain, digit, value: v)
+        }
+    } else if digit < W::MAX_DIGIT {
+        domain.prepare_chain(chain)
+        var from = digit
+        loop {
+            v = domain.step_hash(chain, from, value: v)
+            from += 1
+            if from >= W::MAX_DIGIT {
+                break
+            }
+        }
+    }
+    v
+}
+
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
 /// consuming `W::CHAINS * W::N` bytes from `signature`, writing each endpoint
 /// into `compression` starting at `COMPRESSION_OFFSET`, and hashing
@@ -546,6 +587,30 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
+    if W::CHAINS * W::N <= 700 && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
+        let (total, hi, lo) = wots_nibble_sum_and_words<W>(digest)
+        if total != W::TARGET_SUM {
+            return Option::None
+        }
+        var comp = compression.cursor(offset: COMPRESSION_OFFSET)
+        let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
+        signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
+        #[unroll]
+        for chain in 0..W::CHAINS {
+            let byte_idx = chain / 2
+            let shift = ((W::N - 1 - byte_idx) * 8) as u256
+            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
+            let digit: usize = ((word >> shift) & 0xff).downcast_truncate()
+            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
+            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
+            comp.write_word(value: value.raw)
+            comp = comp.advance(delta: W::N)
+        }
+        return Option::Some(
+            Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
+        )
+    }
+
     if wots_digit_sum<W>(digest) != W::TARGET_SUM {
         return Option::None
     }
@@ -560,26 +625,8 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
         for chain in 0..W::CHAINS {
             let digit: usize = (rem >> top_shift).downcast_truncate()
             rem <<= step_shift
-            var value = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
-            if W::MAX_DIGIT == 15 {
-                domain.prepare_chain(chain)
-                value = chain_w16<W::N, H>(domain, chain, digit, value)
-            } else if W::MAX_DIGIT == 3 {
-                if digit < 3 {
-                    domain.prepare_chain(chain)
-                    value = chain_w4<W::N, H>(domain, chain, digit, value)
-                }
-            } else if digit < W::MAX_DIGIT {
-                domain.prepare_chain(chain)
-                var from = digit
-                loop {
-                    value = domain.step_hash(chain, from, value)
-                    from += 1
-                    if from >= W::MAX_DIGIT {
-                        break
-                    }
-                }
-            }
+            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
+            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
             comp.write_word(value: value.raw)
             comp = comp.advance(delta: W::N)
         }
@@ -589,26 +636,8 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
         for chain in 0..W::CHAINS {
             let digit: usize = (rem >> top_shift).downcast_truncate()
             rem <<= step_shift
-            var value = read_cursor_digest<W::N, C>(cursor: sig)
-            if W::MAX_DIGIT == 15 {
-                domain.prepare_chain(chain)
-                value = chain_w16<W::N, H>(domain, chain, digit, value)
-            } else if W::MAX_DIGIT == 3 {
-                if digit < 3 {
-                    domain.prepare_chain(chain)
-                    value = chain_w4<W::N, H>(domain, chain, digit, value)
-                }
-            } else if digit < W::MAX_DIGIT {
-                domain.prepare_chain(chain)
-                var from = digit
-                loop {
-                    value = domain.step_hash(chain, from, value)
-                    from += 1
-                    if from >= W::MAX_DIGIT {
-                        break
-                    }
-                }
-            }
+            let initial = read_cursor_digest<W::N, C>(cursor: sig)
+            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
             comp.write_word(value: value.raw)
             comp = comp.advance(delta: W::N)
             sig = sig.advance(delta: W::N)
@@ -648,7 +677,8 @@ pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCu
                 value = domain.step_hash(chain, from, value)
             }
         }
-        compression.write_word(offset: COMPRESSION_OFFSET + (chain & 63) * W::N, value: value.raw)
+        let idx = if W::CHAINS <= 64 { chain & 63 } else { chain }
+        compression.write_word(offset: COMPRESSION_OFFSET + idx * W::N, value: value.raw)
         sig = sig.advance(delta: W::N)
     }
     Option::Some(
@@ -704,13 +734,7 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     #[unroll(never)]
     for level in 1..(height + 1) {
         let right_bit: usize = (index & 1).downcast_truncate()
-        if right_bit == 0 {
-            work.write_word(offset: H::PREFIX, value: node.raw)
-            signature.copy_to_memory(dest: work.ptr_at(offset: H::PREFIX + N), len: N)
-        } else {
-            work.write_word(offset: H::PREFIX + N, value: node.raw)
-            signature.copy_to_memory(dest: work.ptr_at(offset: H::PREFIX), len: N)
-        }
+        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: signature, right_bit)
         signature = signature.advance(delta: N)
         index >>= 1
         domain.write_node_adrs(height: level, index)

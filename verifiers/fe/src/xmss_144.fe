@@ -20,7 +20,6 @@ use ingot::primitives::{
     read_cursor_digest,
     read_slice_digest,
     wots_complete,
-    write_ordered_pair,
 }
 
 // FIPS 205 compressed address types at layer 0, tree 0.
