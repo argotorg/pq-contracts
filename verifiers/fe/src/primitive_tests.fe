@@ -11,6 +11,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsSpec,
     merkle_fold,
+    merkle_fold_bounded_const,
     permutations,
     wots_complete,
     wots_complete_compact,
@@ -101,6 +102,46 @@ impl ingot::primitives::WotsParams for MiniWots4Le {
     const LEAST_FIRST: bool = true
     const CHAINS: usize = 4
     const CHAIN_STEPS: usize = 38
+}
+
+fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
+    var input = MemBuffer::new(32)
+    input.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    var work = Scratch<80>::new()
+    work.write_digest(offset: 0, value: SEED)
+    var rolled = MemCursor::from_span(span: input.span())
+    var bounded = rolled
+    let domain = TestDomain {}
+    let expected = with (WorkBuf = mut work) {
+        merkle_fold<16, TestDomain, MemCursor>(
+            domain,
+            leaf: VALUE,
+            leaf_index: index,
+            height: HEIGHT,
+            signature: mut rolled,
+        )
+    }
+    let actual = with (WorkBuf = mut work) {
+        merkle_fold_bounded_const<16, HEIGHT, TestDomain, MemCursor>(
+            domain,
+            leaf: VALUE,
+            leaf_index: index,
+            signature: mut bounded,
+        )
+    }
+    core::assert(actual.to_word() == expected.to_word())
+    core::assert(bounded.len() == 32 - HEIGHT * 16)
+}
+
+#[test]
+fn hashsig_bounded_merkle_fold_matches_rolled() {
+    compare_merkle_folds<0>(index: 0)
+    compare_merkle_folds<1>(index: 0)
+    compare_merkle_folds<1>(index: 1)
+    compare_merkle_folds<2>(index: 0)
+    compare_merkle_folds<2>(index: 1)
+    compare_merkle_folds<2>(index: 2)
+    compare_merkle_folds<2>(index: 3)
 }
 
 #[test]

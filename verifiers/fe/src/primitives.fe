@@ -697,9 +697,11 @@ pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCu
     )
 }
 
+/// Fold a path within a single tree. Callers must supply leaf_index < 2^HEIGHT.
+/// FORS uses a global index spanning several trees and cannot use this shortcut.
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep<N>, C: ByteCursor>(
+pub(ingot) fn merkle_fold_bounded_const<const N: usize, const HEIGHT: usize, H: NodeStep<N>, C: ByteCursor>(
     domain: H,
     leaf: Digest<N>,
     leaf_index: u64,
@@ -713,7 +715,8 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
     var index = leaf_index
     #[unroll]
     for level in 1..(HEIGHT + 1) {
-        let right_bit: usize = (index & 1).downcast_truncate()
+        let direction = if level == HEIGHT { index } else { index & 1 }
+        let right_bit: usize = direction.downcast_truncate()
         let node_off = H::PREFIX + right_bit * N
         let node_raw = if level == 1 {
             leaf.raw
@@ -726,7 +729,7 @@ pub(ingot) fn merkle_fold_const<const N: usize, const HEIGHT: usize, H: NodeStep
             len: N,
         )
         signature = signature.advance(delta: N)
-        index >>= 1
+        index = if level == HEIGHT { 0 } else { index >> 1 }
         domain.write_node_adrs(height: level, index)
     }
     Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))

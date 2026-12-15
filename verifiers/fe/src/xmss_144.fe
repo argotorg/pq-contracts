@@ -15,7 +15,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold_const,
+    merkle_fold_bounded_const,
     permutations,
     read_cursor_digest,
     read_slice_digest,
@@ -51,7 +51,8 @@ const fn valid_xmss_144(
 ) -> bool {
     digest_len > 0 && digest_len <= 32
         && address_len == 22
-        && height > 0 && height <= 32
+        // The full 32-bit signature index is a local leaf number.
+        && height == 32
         && message_len == 36
         && signature_len == expected_signature_len
         && permutations == expected_permutations
@@ -209,7 +210,7 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: ByteC
     cursor = cursor.advance(delta: X::Wots::CHAINS * X::Wots::N)
 
     with (WorkBuf = mut work) {
-        merkle_fold_const<X::Wots::N, X::HEIGHT, Domain<X>, S>(
+        merkle_fold_bounded_const<X::Wots::N, X::HEIGHT, Domain<X>, S>(
             domain,
             leaf,
             leaf_index: leaf_index as u64,

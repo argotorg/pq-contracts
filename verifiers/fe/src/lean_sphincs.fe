@@ -14,7 +14,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     merkle_fold,
-    merkle_fold_const,
+    merkle_fold_bounded_const,
     permutations,
     read_cursor_digest,
     read_slice_digest,
@@ -265,12 +265,15 @@ fn digest_bits(digest: (u256, u256), offset: usize, width: usize) -> u64 {
 #[inline(always)]
 fn fors_tree<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
     fors_base: u256,
-    leaf_index: u64,
+    tree_number: u64,
+    local_leaf: u64,
     signature: mut C,
 ) -> Digest<S::Wots::N>
     uses (work: mut WorkBuf)
 {
     let n = S::Wots::N
+    let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
+    let leaf_index = (tree_number << height_shift) | local_leaf
     work.write_word(offset: S::PREFIX, value: signature.read_word_prefix())
     work.write_word(offset: S::PREFIX - 32, value: fors_base | (leaf_index as u256))
     signature = signature.advance(delta: n)
@@ -287,7 +290,9 @@ fn fors_tree<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
         work.write_word(offset: node_off, value: node)
         signature.copy_to_memory(dest: work.ptr_at(offset: (S::PREFIX + S::PREFIX + n) - node_off), len: n)
         signature = signature.advance(delta: n)
-        index >>= 1
+        // FORS addresses use a global index. The last parent is the opening
+        // number, and its direction still needs the low-bit mask above.
+        index = if level == S::FORS_HEIGHT { tree_number } else { index >> 1 }
         // Keep height-tagged address bases live across unrolled FORS trees up to
         // `HOIST_LEVELS` (7 with dynamic signature cursor, 9 with constant offsets)
         // so `fors_base | (level << 32)` is shared without stack spills.
@@ -324,7 +329,6 @@ fn recover_fors<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
     var fors_bits = digest.0
     let top_shift = (256 - S::FORS_HEIGHT) as u256
     let step_shift = S::FORS_HEIGHT as u256
-    let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
 
     var comp = compression.cursor(offset: S::PREFIX)
     if S::FORS_TREES * S::FORS_HEIGHT <= 256 {
@@ -333,9 +337,9 @@ fn recover_fors<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
             let leaf_idx: u64 = (fors_bits >> top_shift).downcast_truncate()
             fors_bits <<= step_shift
             let tree_number: u64 = opening.downcast_unchecked()
-            let leaf_index = (tree_number << height_shift) | leaf_idx
-
-            let root = fors_tree<S, C, HOIST_LEVELS>(fors_base, leaf_index, signature: mut signature)
+            let root = fors_tree<S, C, HOIST_LEVELS>(
+                fors_base, tree_number, local_leaf: leaf_idx, signature: mut signature,
+            )
             comp.write_word(value: root.raw)
             comp = comp.advance(delta: S::Wots::N)
         }
@@ -344,9 +348,9 @@ fn recover_fors<S: SphincsParams, C: ByteCursor, const HOIST_LEVELS: usize>(
         for opening in 0..S::FORS_TREES {
             let leaf_idx = digest_bits(digest, offset: opening * S::FORS_HEIGHT, width: S::FORS_HEIGHT)
             let tree_number: u64 = opening.downcast_unchecked()
-            let leaf_index = (tree_number << height_shift) | leaf_idx
-
-            let root = fors_tree<S, C, HOIST_LEVELS>(fors_base, leaf_index, signature: mut signature)
+            let root = fors_tree<S, C, HOIST_LEVELS>(
+                fors_base, tree_number, local_leaf: leaf_idx, signature: mut signature,
+            )
             comp.write_word(value: root.raw)
             comp = comp.advance(delta: S::Wots::N)
         }
@@ -403,7 +407,7 @@ fn verify_layer<S: SphincsParams, const LAYER: usize, const HEIGHT: usize, C: By
     let tree_domain = Domain<S> {
         adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree, tag: TREE, keypair: 0),
     }
-    let root = merkle_fold_const<S::Wots::N, HEIGHT, Domain<S>, C>(
+    let root = merkle_fold_bounded_const<S::Wots::N, HEIGHT, Domain<S>, C>(
         domain: tree_domain,
         leaf,
         leaf_index,
