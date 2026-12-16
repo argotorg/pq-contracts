@@ -6,6 +6,7 @@ Everything here is a draft. The proposals are still changing, the compiler suppo
 
 ## Start here
 
+- [Frame transaction cheat sheet and implementation branches](docs/frame-proposals.md) covers the proposed claim formats, signing rules and mixed-signature example.
 - [Getting started](docs/getting-started.md): get a compiler, compile a first account, run it locally.
 - [Language reference](docs/language-reference.md): each new instruction and how it is spelled in the three languages.
 - [Known gaps](docs/known-gaps.md): what is awkward or missing today, so that it is known before it is hit.
