@@ -2,156 +2,21 @@
 //! EIP-8141 leanSPHINCS protocol verifier interface:
 //! raw input = key (32 B) || msg (32 B) || pk (36 B) || signature (5,646 B) = 5,746 bytes.
 
-use core::{Copy, MemSpan}
-use core::abi::ByteInput
-use core::ptr
-use std::evm::{CallData, revert_empty}
-use std::evm::crypto::keccak256
-use ingot::primitives::{ByteCursor, ByteSlice, MemCursor, Scratch}
-use ingot::sphincs_v2
+use core::MemSpan
+use ingot::{eip8141, sphincs_v2}
 
-pub const PROTOCOL_KEY_LEN: usize = 32
-pub const PROTOCOL_MSG_LEN: usize = 32
-pub const PROTOCOL_PK_OFFSET: usize = PROTOCOL_KEY_LEN + PROTOCOL_MSG_LEN
+pub use ingot::eip8141::{PROTOCOL_KEY_LEN, PROTOCOL_MSG_LEN, PROTOCOL_PK_OFFSET}
 pub const PROTOCOL_SIG_OFFSET: usize = PROTOCOL_PK_OFFSET + sphincs_v2::PUBLIC_KEY_LEN
 pub const PROTOCOL_INPUT_LEN: usize = PROTOCOL_SIG_OFFSET + sphincs_v2::SIGNATURE_LEN
 
-/// Zero-copy fixed-length slice over raw EVM calldata.
-struct RawCalldataSlice<const LEN: usize> {
-    start: u256,
-}
-
-impl<const LEN: usize> Copy for RawCalldataSlice<LEN> {}
-
-impl<const LEN: usize> ByteSlice for RawCalldataSlice<LEN> {
-    #[inline(always)]
-    fn len(self) -> usize {
-        LEN
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        CallData::new().word_at(self.start + offset as u256)
-    }
-}
-
-/// Zero-copy sequential cursor over raw EVM calldata.
-struct RawCalldataCursor {
-    start: u256,
-    len: usize,
-}
-
-impl Copy for RawCalldataCursor {}
-
-impl ByteCursor for RawCalldataCursor {
-    #[inline(always)]
-    fn len(self) -> usize {
-        self.len
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self) -> u256 {
-        CallData::new().word_at(self.start)
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn copy_to_memory(self, dest: *u8, len: usize) {
-        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.start, len: len as u256) }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn advance(self, delta: usize) -> Self {
-        Self { start: self.start + delta as u256, len: self.len }
-    }
-}
-
-/// 32-byte message right-padded with four zero bytes (`msg || 0x00000000`).
-struct PaddedMessage32 {
-    word: u256,
-}
-
-impl Copy for PaddedMessage32 {}
-
-impl ByteSlice for PaddedMessage32 {
-    #[inline(always)]
-    fn len(self) -> usize {
-        sphincs_v2::MESSAGE_LEN
-    }
-
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        if offset == 0 {
-            self.word
-        } else if offset == 32 {
-            0
-        } else {
-            core::panic()
-        }
-    }
-}
-
-/// Verify an in-memory EIP-8141 protocol verifier input (`key || msg || pk || signature`).
 pub fn verify_protocol_input(input: MemSpan) -> bool {
-    if input.len() != PROTOCOL_INPUT_LEN {
-        return false
-    }
-    let pk_span = unsafe {
-        MemSpan::from_raw_parts(
-            ptr: ptr::offset_bytes(input.ptr(), PROTOCOL_PK_OFFSET),
-            len: sphincs_v2::PUBLIC_KEY_LEN,
-        )
-    }
-    let key = input.read_word_prefix(offset: 0)
-    if keccak256(pk_span) != key {
-        return false
-    }
-    let msg_word = input.read_word_prefix(offset: PROTOCOL_KEY_LEN)
-    let sig_span = unsafe {
-        MemSpan::from_raw_parts(
-            ptr: ptr::offset_bytes(input.ptr(), PROTOCOL_SIG_OFFSET),
-            len: sphincs_v2::SIGNATURE_LEN,
-        )
-    }
-    sphincs_v2::verify_slices_compact(
-        public_key: pk_span,
-        message: PaddedMessage32 { word: msg_word },
-        signature: MemCursor::from_span(span: sig_span),
-    )
+    eip8141::verify_input<sphincs_v2::Parameters>(input)
 }
 
-/// EIP-8141 contract verifier entry point for leanSPHINCS:
-/// accepts raw 5,746-byte calldata `key || msg || pk || signature`,
-/// returning empty data on success and reverting on every invalid input.
 pub contract LeanSphincsEip8141 {
     recv {
         _ {
-            let cd = CallData::new()
-            if cd.len() != PROTOCOL_INPUT_LEN as u256 {
-                revert_empty()
-            }
-            var pk_buf = Scratch<{ sphincs_v2::PUBLIC_KEY_LEN }>::new()
-            pk_buf.write_word(offset: 0, value: cd.word_at(PROTOCOL_PK_OFFSET as u256))
-            pk_buf.write_word(offset: 32, value: cd.word_at((PROTOCOL_PK_OFFSET + 32) as u256))
-            if pk_buf.keccak(len: sphincs_v2::PUBLIC_KEY_LEN) != cd.word_at(0) {
-                revert_empty()
-            }
-            let ok = sphincs_v2::verify_slices_const(
-                public_key: RawCalldataSlice<{ sphincs_v2::PUBLIC_KEY_LEN }> {
-                    start: PROTOCOL_PK_OFFSET as u256,
-                },
-                message: PaddedMessage32 { word: cd.word_at(PROTOCOL_KEY_LEN as u256) },
-                signature: RawCalldataCursor {
-                    start: PROTOCOL_SIG_OFFSET as u256,
-                    len: sphincs_v2::SIGNATURE_LEN,
-                },
-            )
-            if !ok {
-                revert_empty()
-            }
+            eip8141::verify_calldata<sphincs_v2::Parameters>()
         }
     }
 }

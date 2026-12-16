@@ -18,6 +18,7 @@ impl SphincsParams for Parameters {
     const MESSAGE_LEN: usize = 32
     const ADDRESS_LEN: usize = 32
     const FORS_TREES: usize = 24
+    const HOIST_LEVELS: usize = 8
     const FORS_HEIGHT: usize = 10
     const LAYER_HEIGHTS: [usize; 3] = [8, 8, 10]
     const H_MSG_INPUT_LEN: usize = 3 * Self::Wots::N + Self::MESSAGE_LEN + Self::COUNTER_LEN
@@ -62,7 +63,7 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S, 8>(public_key, message, signature)
+    lean_sphincs::verify_unrolled<Parameters, K, M, S>(public_key, message, signature)
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
