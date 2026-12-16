@@ -6,17 +6,6 @@ The ongoing [hevm comparison](https://github.com/msooseth/sphincs-eq/tree/aa163f
 
 Run either example from the repository root.
 
-## Fe · Solidity reference ABI
-
-[LeanSphincs160Verifier](../verifiers/fe/src/contracts.fe#L266) uses `verify(bytes32,bytes32,bytes32,bytes32,bytes)` (`0xf2fd7e98`).
-
-```sh
-fe build -O 2 --contract LeanSphincs160Verifier --emit geas,runtime-bytecode \
-  --out-dir out verifiers/fe
-```
-
-Fe writes `out/LeanSphincs160Verifier.geas` and `out/LeanSphincs160Verifier.runtime.bin`.
-
 ## Solcore · Dynamic bytes ABI
 
 [LeanSphincs160](../verifiers/core-solidity/src/LeanSphincs160.sol) uses `verify(bytes,bytes,bytes)` (`0xde8f50a1`). Set `SOLCORE_STD` to the Solcore checkout’s `std` directory.
@@ -27,7 +16,18 @@ solcore --std-root "$SOLCORE_STD" --evm-version osaka \
   --emit-geas=out/LeanSphincs160.geas verifiers/core-solidity/src/LeanSphincs160.sol
 ```
 
-To match this ABI in Fe, use [`LeanSphincs160BytesVerifier`](../verifiers/fe/src/contracts.fe#L345) as the `--contract` argument above.
+To match this ABI in Fe, use [`LeanSphincs160BytesVerifier`](../verifiers/fe/src/contracts.fe#L345) as the `--contract` argument in the Fe command below.
+
+## Fe · Solidity reference ABI
+
+[LeanSphincs160Verifier](../verifiers/fe/src/contracts.fe#L266) uses `verify(bytes32,bytes32,bytes32,bytes32,bytes)` (`0xf2fd7e98`).
+
+```sh
+fe build -O 2 --contract LeanSphincs160Verifier --emit geas,runtime-bytecode \
+  --out-dir out verifiers/fe
+```
+
+Fe writes `out/LeanSphincs160Verifier.geas` and `out/LeanSphincs160Verifier.runtime.bin`.
 
 ## Equivalence checks
 
