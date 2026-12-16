@@ -111,6 +111,10 @@ solc --experimental --evm-version bogota --via-ir --optimize --no-cbor-metadata 
 fe build --evm-version bogota --optimize 2 --emit bytecode,runtime-bytecode \
   --contract LeanAccount --out-dir out account/fe/lean_account.fe
 
+# Fe, optional Geas listing of the deployment code (out/LeanAccount.geas)
+fe build --evm-version bogota --optimize 2 --emit geas \
+  --contract LeanAccount --out-dir out account/fe/lean_account.fe
+
 # Core Solidity, through Yul and the classic compiler above
 solcore --std-root /path/to/solcore-rs/std --evm-version bogota \
   --emit-yul=out/lean_account.yul account/core-solidity/lean_account.sol
