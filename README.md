@@ -12,6 +12,17 @@ Everything here is a draft. The proposals are still changing, the compiler suppo
 - [Known gaps](docs/known-gaps.md): what is awkward or missing today, so that it is known before it is hit.
 - [Benchmarks](BENCHMARKS.md): size and gas of every contract and verifier, with the commands that reproduce them.
 
+## Tracking frame transactions and post-quantum signatures
+
+The `frames-pqai-latest` branches track proposed changes to frame transactions,
+account migration and signature verification. The [proposal guide](docs/frame-proposals.md)
+links the published revisions and explains which settings can be combined.
+For the mixed-signature example, select `bogota+12930+12931+12932`.
+The devnet examples below use the fixed claim format.
+
+- The compilers and backend are [Classic Solidity](https://github.com/micahscopes/solidity/tree/frames-pqai-latest), [Core Solidity](https://github.com/micahscopes/solcore-rs/tree/frames-pqai-latest), [Fe](https://github.com/micahscopes/fe/tree/frames-pqai-latest) and [Sonatina](https://github.com/micahscopes/sonatina/tree/frames-pqai-latest).
+- Execution and verification examples use [FEVM](https://github.com/micahscopes/fevm/tree/frames-pqai-latest), [evmone](https://github.com/micahscopes/evmone/tree/frames-pqai-latest) and [hevm](https://github.com/micahscopes/hevm/tree/frames-pqai-latest).
+
 ## What is in the repository
 
 | Folder | Contract | What it shows |
