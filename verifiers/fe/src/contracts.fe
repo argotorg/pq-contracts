@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Solidity ABI entry points for the four raw-byte verifiers.
+//! Solidity ABI entry points for the hash signature verifiers.
 
 use core::Copy
-use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, ByteSource, Decode, Encode}
-use std::abi::{Bytes32, SolCompat}
-use std::evm::CallData
-use ingot::{lean_xmss, primitives::{ByteCursor, ByteSlice}, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
+use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, Decode, Encode, checked_frame_end}
+use std::abi::{Bytes32, Sol, SolCompat}
+use ingot::inputs::SplitWords
+use ingot::lean_sphincs::{self, COMPACT, SphincsParams, UNROLLED, valid_sphincs}
+use ingot::primitives::{ByteSlice, LeafBuf, Scratch, WorkBuf, WotsParams}
+use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
-/// Zero-copy Solidity ABI `bytes` view over EVM calldata.
-/// Validates ABI length and bounds during decoding without copying the payload
-/// into linear memory.
-pub struct CalldataBytes {
-    start: u256,
-    len: usize,
-}
-
-impl Copy for CalldataBytes {}
+pub use ingot::inputs::CalldataBytes
 
 impl SolCompat for CalldataBytes {
     type S = String<5>
@@ -27,20 +21,11 @@ impl AbiSize for CalldataBytes {
     const IS_DYNAMIC: bool = true
 }
 
+// Only the receive entry point uses this decoder. The ABI frame is
+// checked before the cursor can read any signature bytes.
 impl<A: Abi> Decode<A> for CalldataBytes {
-    #[arithmetic(unchecked)]
     fn decode_payload<D: AbiDecoder<A>, I: ByteInput>(_ d: mut D, _ input: I) -> Self {
-        let pos = d.pos()
-        let input_len = input.len()
-        if pos > input_len || input_len - pos < 32 {
-            A::decode_error()
-        }
-        let len = input.word_at(pos)
-        let data_start = pos + 32
-        if len > input_len - data_start {
-            A::decode_error()
-        }
-        Self { start: data_start, len: len.downcast_unchecked() }
+        <Self as Decode<A>>::decode_from_bounded(input, d.pos(), input.len())
     }
 
     #[arithmetic(unchecked)]
@@ -54,62 +39,16 @@ impl<A: Abi> Decode<A> for CalldataBytes {
         Self { start: data_start, len: len.downcast_unchecked() }
     }
 
-    #[arithmetic(unchecked)]
     #[inline(always)]
     fn decode_from_bounded<I: ByteInput>(_ input: I, _ pos: u256, _ input_len: u256) -> Self {
-        if pos > input_len || input_len - pos < 32 {
-            A::decode_error()
-        }
-        let len = input.word_at(pos)
-        let data_start = pos + 32
-        if len > input_len - data_start {
-            A::decode_error()
-        }
-        Self { start: data_start, len: len.downcast_unchecked() }
+        checked_frame_end<A>(pos, Self::HEAD_SIZE, input_len)
+        <Self as Decode<A>>::decode_from_prechecked_head(input, pos, input_len)
     }
 }
 
 impl<A: Abi> Encode<A> for CalldataBytes {
     fn encode(self, _ out: AbiFrame) {
         core::panic()
-    }
-}
-
-impl ByteSlice for CalldataBytes {
-    #[inline(always)]
-    fn len(self) -> usize {
-        self.len
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        CallData::new().word_at(self.start + offset as u256)
-    }
-}
-
-impl ByteCursor for CalldataBytes {
-    #[inline(always)]
-    fn len(self) -> usize {
-        self.len
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self) -> u256 {
-        CallData::new().word_at(self.start)
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn copy_to_memory(self, dest: *u8, len: usize) {
-        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.start, len: len as u256) }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn advance(self, delta: usize) -> Self {
-        Self { start: self.start + delta as u256, len: self.len }
     }
 }
 
@@ -130,34 +69,6 @@ impl ByteSlice for WordBytes {
     #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         self.word << ((offset * 8) as u256)
-    }
-}
-
-/// Zero-allocation two-part fixed-width byte source (`SPLIT` bytes in `first`,
-/// remaining `TOTAL - SPLIT` bytes in `second`, both left-aligned in `u256`).
-struct SplitWords<const SPLIT: usize, const TOTAL: usize> {
-    first: u256,
-    second: u256,
-}
-
-impl<const SPLIT: usize, const TOTAL: usize> Copy for SplitWords<SPLIT, TOTAL> {}
-
-impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOTAL> {
-    #[inline(always)]
-    fn len(self) -> usize {
-        TOTAL
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        if offset == 0 {
-            self.first
-        } else if offset == SPLIT {
-            self.second
-        } else {
-            core::panic()
-        }
     }
 }
 
@@ -201,13 +112,9 @@ pub msg VerifySplitWords {
     } -> bool,
 }
 
-const NODE_LEN: usize = sphincs_v2::PUBLIC_KEY_LEN / 2
+const NODE_LEN: usize = xmss_144::PUBLIC_KEY_LEN / 2
 const NODE_BITS: u256 = (NODE_LEN * 8) as u256
-const TAIL_BITS: u256 = ((sphincs_v2::MESSAGE_LEN - 32) * 8) as u256
-
-const SPHINCS_160_NODE_LEN: usize = sphincs_160::PUBLIC_KEY_LEN / 2
-const SPHINCS_160_NODE_BITS: u256 = (SPHINCS_160_NODE_LEN * 8) as u256
-const SPHINCS_160_TAIL_BITS: u256 = ((sphincs_160::MESSAGE_LEN - 32) * 8) as u256
+const TAIL_BITS: u256 = ((xmss_144::MESSAGE_LEN - 32) * 8) as u256
 
 pub contract LeanXmss144Verifier {
     recv VerifySplitWords {
@@ -232,33 +139,65 @@ pub contract LeanXmss144Verifier {
     }
 }
 
-const CANONICAL_SPLIT_WORDS_SIG_START: u256 = 0xc4
+// Only the signature start selects the unrolled path. The key and message
+// may be anywhere, even if the signature is at its usual offset. Both paths
+// use the decoded lengths and share the same scratch allocation.
+#[inline(always)]
+fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
+    public_key: K,
+    message: M,
+    signature: CalldataBytes,
+    expected_start: u256,
+) -> bool
+    where valid_sphincs<S>()
+{
+    var work = Scratch<S::WORK_CAPACITY>::new()
+    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        // The equality lets the optimizer use constant calldata offsets.
+        if signature.start == expected_start {
+            lean_sphincs::verify_with_bufs<S, K, M, CalldataBytes, UNROLLED>(
+                public_key, message, signature,
+            )
+        } else {
+            lean_sphincs::verify_with_bufs<S, K, M, CalldataBytes, COMPACT>(
+                public_key, message, signature,
+            )
+        }
+    }
+}
+
+// Selector, argument head, then the signature length word.
+const SPLIT_SIGNATURE_START: u256 = Sol::SELECTOR_SIZE + VerifySplitWords::Verify::HEAD_SIZE + 32
+
+#[inline(always)]
+fn verify_split<S: SphincsParams>(
+    seed: Bytes32,
+    root: Bytes32,
+    message: Bytes32,
+    tail: Bytes32,
+    signature: CalldataBytes,
+) -> bool
+    where valid_sphincs<S>()
+{
+    // Two left-aligned nodes and a partial final message word.
+    let node_bits = (S::Wots::N * 8) as u256
+    let tail_bits = ((S::MESSAGE_LEN - 32) * 8) as u256
+    if (((seed.val | root.val) << node_bits) | (tail.val << tail_bits)) != 0 {
+        return false
+    }
+    verify_sphincs<S, SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN>, SplitWords<32, S::MESSAGE_LEN>>(
+        public_key: SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN> { first: seed.val, second: root.val },
+        message: SplitWords<32, S::MESSAGE_LEN> { first: message.val, second: tail.val },
+        signature,
+        expected_start: SPLIT_SIGNATURE_START,
+    )
+}
 
 pub contract LeanSphincsV2Verifier {
     recv VerifySplitWords {
         Verify { seed, root, message, tail, signature } -> bool {
-            // The reference ABI uses zero-padded words for these three fields.
-            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
-                return false
-            }
-            let pk = SplitWords<NODE_LEN, { sphincs_v2::PUBLIC_KEY_LEN }> {
-                first: seed.val,
-                second: root.val,
-            }
-            let msg_words = SplitWords<32, { sphincs_v2::MESSAGE_LEN }> {
-                first: message.val,
-                second: tail.val,
-            }
-            sphincs_v2::verify_slices_with_canonical(
-                public_key: pk,
-                message: msg_words,
-                is_canonical: signature.start == CANONICAL_SPLIT_WORDS_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_SPLIT_WORDS_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
-            )
+            verify_split<sphincs_v2::Parameters>(seed, root, message, tail, signature)
         }
     }
 }
@@ -266,29 +205,7 @@ pub contract LeanSphincsV2Verifier {
 pub contract LeanSphincs160Verifier {
     recv VerifySplitWords {
         Verify { seed, root, message, tail, signature } -> bool {
-            // The sphincs-160 reference ABI passes P (20 B), root (20 B), message[0..32],
-            // and message[32..40] in zero-padded 32-byte words.
-            if (((seed.val | root.val) << SPHINCS_160_NODE_BITS) | (tail.val << SPHINCS_160_TAIL_BITS)) != 0 {
-                return false
-            }
-            let pk = SplitWords<SPHINCS_160_NODE_LEN, { sphincs_160::PUBLIC_KEY_LEN }> {
-                first: seed.val,
-                second: root.val,
-            }
-            let msg_words = SplitWords<32, { sphincs_160::MESSAGE_LEN }> {
-                first: message.val,
-                second: tail.val,
-            }
-            sphincs_160::verify_slices_with_canonical(
-                public_key: pk,
-                message: msg_words,
-                is_canonical: signature.start == CANONICAL_SPLIT_WORDS_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_SPLIT_WORDS_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
-            )
+            verify_split<sphincs_160::Parameters>(seed, root, message, tail, signature)
         }
     }
 }
@@ -323,20 +240,16 @@ pub contract LeanSphincsV1BytesVerifier {
     }
 }
 
-const CANONICAL_VERIFY_BYTES_SIG_START: u256 = 0x144
+// Both profiles have two preceding tails of 33..64 bytes, each
+// encoded as a length word followed by two padded words.
+const BYTES_SIGNATURE_START: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify::HEAD_SIZE
+    + 2 * (32 + 64) + 32
 
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            sphincs_v2::verify_slices_with_canonical(
-                public_key: key,
-                message,
-                is_canonical: signature.start == CANONICAL_VERIFY_BYTES_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_VERIFY_BYTES_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
+            verify_sphincs<sphincs_v2::Parameters, CalldataBytes, CalldataBytes>(
+                public_key: key, message, signature, expected_start: BYTES_SIGNATURE_START,
             )
         }
     }
@@ -345,15 +258,8 @@ pub contract LeanSphincsV2BytesVerifier {
 pub contract LeanSphincs160BytesVerifier {
     recv VerifyBytes {
         Verify { key, message, signature } -> bool {
-            sphincs_160::verify_slices_with_canonical(
-                public_key: key,
-                message,
-                is_canonical: signature.start == CANONICAL_VERIFY_BYTES_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_VERIFY_BYTES_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
+            verify_sphincs<sphincs_160::Parameters, CalldataBytes, CalldataBytes>(
+                public_key: key, message, signature, expected_start: BYTES_SIGNATURE_START,
             )
         }
     }
