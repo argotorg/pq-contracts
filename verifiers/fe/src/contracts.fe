@@ -5,8 +5,8 @@ use core::Copy
 use core::abi::{Abi, AbiSize}
 use std::abi::{Bytes, Bytes32, CalldataBytesView, Sol}
 use ingot::inputs::{CalldataBytes, SplitWords}
-use ingot::lean_sphincs::{self, COMPACT, SphincsParams, UNROLLED, valid_sphincs}
-use ingot::primitives::{ByteSlice, LeafBuf, Scratch, WorkBuf, WotsParams}
+use ingot::lean_sphincs::{self, SphincsParams, UNROLLED, valid_sphincs}
+use ingot::primitives::{ByteSlice, WotsParams}
 use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
 // The decoder validated the payload. Retain its calldata range for the
@@ -115,20 +115,9 @@ fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    var work = Scratch<S::WORK_CAPACITY>::new()
-    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
-    with (WorkBuf = mut work, LeafBuf = mut compression) {
-        // The equality lets the optimizer use constant calldata offsets.
-        if signature.start == expected_start {
-            lean_sphincs::verify_with_bufs<S, K, M, CalldataBytes, UNROLLED>(
-                public_key, message, signature,
-            )
-        } else {
-            lean_sphincs::verify_with_bufs<S, K, M, CalldataBytes, COMPACT>(
-                public_key, message, signature,
-            )
-        }
-    }
+    lean_sphincs::verify_slices<S, K, M, CalldataBytes, UNROLLED>(
+        public_key, message, signature, compact_trees: signature.start != expected_start,
+    )
 }
 
 // Selector, argument head, then the signature length word.

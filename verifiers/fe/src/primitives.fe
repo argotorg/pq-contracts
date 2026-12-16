@@ -754,7 +754,7 @@ fn wots_leaf<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION
     )
 }
 
-/// Compact rolled WOTS+C completion for cold/non-canonical fallback paths.
+/// Rolled WOTS+C completion for standalone compact verifiers.
 #[arithmetic(unchecked)]
 #[inline(always)]
 pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
