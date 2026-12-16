@@ -8,7 +8,7 @@ use ingot::primitives::{ByteCursor, ByteSlice}
 
 /// A range in calldata. Construct only after checking its extent.
 /// As a signature cursor, `len` records the original length.
-pub struct CalldataBytes {
+pub(ingot) struct CalldataBytes {
     pub(ingot) start: u256,
     pub(ingot) len: usize,
 }
