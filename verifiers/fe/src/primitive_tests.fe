@@ -266,6 +266,11 @@ fn hashsig_primitives_match_spec_preimages() {
     }
     let Option::Some(f4) = fast4 else { core::panic() }
     let Option::Some(c4) = compact4 else { core::panic() }
+    // With two-byte digests each full-word endpoint store spans 16 lanes.
+    // Compare every packed endpoint against the independently read signature.
+    let fast_endpoints = comp_fast.read_word(offset: 32) >> 192
+    let compact_endpoints = comp_compact.read_word(offset: 32) >> 192
+    core::assert(fast_endpoints == compact_endpoints)
     core::assert(f4.to_word() == c4.to_word())
     core::assert(fast_cursor.remaining() == 24)
     core::assert(compact_cursor.remaining() == fast_cursor.remaining())

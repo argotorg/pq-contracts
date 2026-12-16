@@ -417,12 +417,11 @@ pub(ingot) trait WotsParams {
     const CHAINS_LEN: usize = Self::CHAINS * Self::N
     const MAX_DIGIT: usize = (1 << Self::DIGIT_BITS) - 1
     const CHAIN_STEPS: usize = Self::CHAINS * Self::MAX_DIGIT - Self::TARGET_SUM
-    // Stage small WOTS signatures into `LeafBuf` with a single bulk CALLDATACOPY
-    // so per-chain reads use constant-offset MLOADs while staying inside the
-    // 2,048-byte static arena budget.
+    // Stage small signatures with one bulk copy for constant-offset chain loads.
     const BULK_STAGE_SIG: bool = Self::CHAINS_LEN <= 800
+    // The staged input starts this far ahead of the endpoints in LeafBuf.
     const SIG_STAGING_EXTRA: usize = if Self::BULK_STAGE_SIG {
-        32 + Self::CHAINS_LEN
+        32 - Self::N
     } else {
         0
     }
@@ -682,9 +681,9 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
     Option::Some(leaf)
 }
 
-/// Stage the signature after the endpoints and one word of padding.
-/// The final endpoint store can extend into that gap. Zero the word
-/// after the signature for the last partial digest load.
+/// Complete chains in ascending order, reading each input before writing
+/// its endpoint. The 32-byte store at i*N ends exactly where the next
+/// unread input starts, at (i+1)*N + (32-N).
 #[arithmetic(unchecked)]
 #[inline(always)]
 fn stage_signature<W: WotsParams, C: ByteCursor>(
@@ -693,7 +692,8 @@ fn stage_signature<W: WotsParams, C: ByteCursor>(
 ) -> usize
     uses (compression: mut LeafBuf)
 {
-    let start = endpoints_offset + W::CHAINS_LEN + 32
+    let start = endpoints_offset + W::SIG_STAGING_EXTRA
+    // Pad the last partial digest load in the scratch buffer's trailing word.
     compression.write_word(offset: start + W::CHAINS_LEN, value: 0)
     signature.copy_next(dest: compression.ptr_at(offset: start), len: W::CHAINS_LEN)
     start
