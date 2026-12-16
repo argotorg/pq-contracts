@@ -339,24 +339,31 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
         let root = fors_tree<S, C>(
             fors_base, tree_number, local_leaf, signature: mut signature,
         )
-        comp.write_word(value: root.raw)
-        comp = comp.advance(delta: S::Wots::N)
+        comp.push_digest(root)
     }
     Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
 
-/// Hash the current node and counter, then stage both WOTS address prefixes.
+/// Consume the low bits of the hypertree index as this layer's leaf.
+/// The remaining bits name its tree and become the next layer's index.
+/// Hash the current root and counter, then stage both WOTS addresses.
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn prepare_wots<S: SphincsParams, C: ByteCursor>(
+fn prepare_layer<S: SphincsParams, C: ByteCursor>(
     layer: u32,
-    tree: u64,
-    keypair: u32,
+    height: usize,
+    index: mut u64,
     current: Digest<S::Wots::N>,
     cursor: mut C,
-) -> Digest<S::Wots::N>
+) -> (u64, Digest<S::Wots::N>)
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
+    let shift: u64 = height.downcast_unchecked()
+    let leaf_index = index & (((1 as u64) << shift) - 1)
+    index >>= shift
+    let tree = index
+    let keypair: u32 = leaf_index.downcast_unchecked()
+
     work.write_word(
         offset: S::Wots::N,
         value: S::address_base(layer, tree, tag: WOTS_ENC, keypair),
@@ -374,7 +381,7 @@ fn prepare_wots<S: SphincsParams, C: ByteCursor>(
         offset: S::Wots::N,
         value: S::address_base(layer, tree, tag: WOTS_HASH, keypair),
     )
-    digest
+    (leaf_index, digest)
 }
 
 #[arithmetic(unchecked)]
@@ -387,24 +394,18 @@ fn verify_layer<S: SphincsParams, const LAYER: usize, const HEIGHT: usize, C: By
 ) -> Option<Digest<S::Wots::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    let shift: u64 = HEIGHT.downcast_unchecked()
-    let mask: u64 = ((1 as u64) << shift) - 1
-    let leaf_index = index & mask
-    index >>= shift
-    let tree = index
     let layer: u32 = LAYER.downcast_unchecked()
-    let keypair: u32 = leaf_index.downcast_unchecked()
-
-    let digest = prepare_wots<S, C>(layer, tree, keypair, current, cursor: mut cursor)
-    let wots_domain = WotsDomain<S> {}
+    let (leaf_index, digest) = prepare_layer<S, C>(
+        layer, height: HEIGHT, index: mut index, current, cursor: mut cursor,
+    )
     let Option::Some(leaf) = wots_complete<S::Wots, WotsDomain<S>, C, S::PREFIX>(
         digest,
         signature: mut cursor,
-        domain: wots_domain,
+        domain: WotsDomain<S> {},
     ) else { return Option::None }
 
     let tree_domain = Domain<S> {
-        adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree, tag: TREE, keypair: 0),
+        adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: index, tag: TREE, keypair: 0),
     }
     let root = merkle_fold_bounded_const<S::Wots::N, HEIGHT, Domain<S>, C>(
         domain: tree_domain,
@@ -585,24 +586,18 @@ fn verify_layers_compact<S: SphincsParams, C: ByteCursor>(
     #[unroll(never)]
     for layer_idx in 0..S::LAYERS {
         let h = heights[layer_idx]
-        let shift: u64 = h.downcast_unchecked()
-        let mask: u64 = ((1 as u64) << shift) - 1
-        let leaf_index = index & mask
-        index >>= shift
-        let tree = index
         let layer: u32 = layer_idx.downcast_unchecked()
-        let keypair: u32 = leaf_index.downcast_unchecked()
-
-        let digest = prepare_wots<S, C>(layer, tree, keypair, current, cursor: mut cursor)
-        let wots_domain = WotsDomain<S> {}
+        let (leaf_index, digest) = prepare_layer<S, C>(
+            layer, height: h, index: mut index, current, cursor: mut cursor,
+        )
         let Option::Some(wots_leaf) = wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
             digest,
             signature: mut cursor,
-            domain: wots_domain,
+            domain: WotsDomain<S> {},
         ) else { return false }
 
         let tree_domain = Domain<S> {
-            adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree, tag: TREE, keypair: 0),
+            adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: index, tag: TREE, keypair: 0),
         }
         current = merkle_fold<S::Wots::N, Domain<S>, C>(
             domain: tree_domain,

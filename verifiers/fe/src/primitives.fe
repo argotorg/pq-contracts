@@ -294,15 +294,11 @@ pub(ingot) struct LeafCursor {
 impl Copy for LeafCursor {}
 
 impl LeafCursor {
-    #[inline(always)]
-    pub(ingot) fn write_word(self, value: u256) {
-        unsafe { *ptr::cast<u8, u256>(self.ptr) = core::num::to_be(value) }
-    }
-
     #[arithmetic(unchecked)]
     #[inline(always)]
-    pub(ingot) fn advance(self, delta: usize) -> Self {
-        Self { ptr: ptr::offset_bytes(self.ptr, delta) }
+    pub(ingot) fn push_digest<const N: usize>(mut self, _ value: Digest<N>) {
+        unsafe { *ptr::cast<u8, u256>(self.ptr) = core::num::to_be(value.raw) }
+        self.ptr = ptr::offset_bytes(self.ptr, N)
     }
 }
 
@@ -497,7 +493,7 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
 }
 
 /// Reorder `W::LEAST_FIRST` digits within each byte into MSB-first order so
-/// `wots_complete` consumes every scheme with one shift-and-extract loop.
+/// the shift-and-extract loop can consume them in chain order.
 #[arithmetic(unchecked)]
 #[inline(always)]
 pub(ingot) fn wots_normalize_digits<W: WotsParams>(digest: Digest<W::N>) -> u256 {
@@ -686,6 +682,23 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
     Option::Some(leaf)
 }
 
+/// Stage the signature after the endpoints and one word of padding.
+/// The final endpoint store can extend into that gap. Zero the word
+/// after the signature for the last partial digest load.
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn stage_signature<W: WotsParams, C: ByteCursor>(
+    signature: mut C,
+    endpoints_offset: usize,
+) -> usize
+    uses (compression: mut LeafBuf)
+{
+    let start = endpoints_offset + W::CHAINS_LEN + 32
+    compression.write_word(offset: start + W::CHAINS_LEN, value: 0)
+    signature.copy_next(dest: compression.ptr_at(offset: start), len: W::CHAINS_LEN)
+    start
+}
+
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
 /// consuming `W::CHAINS_LEN` bytes from `signature`, writing each endpoint
 /// into `compression` starting at `COMPRESSION_OFFSET`, and hashing
@@ -699,62 +712,42 @@ fn wots_leaf<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    var sig = signature
-    if W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
-        let (total, hi, lo) = wots_nibble_sum_and_words<W>(digest)
-        if total != W::TARGET_SUM {
-            return Option::None
-        }
-        var comp = compression.cursor(offset: COMPRESSION_OFFSET)
-        let sig_off = COMPRESSION_OFFSET + W::CHAINS_LEN + 32
-        compression.write_word(offset: sig_off + W::CHAINS_LEN, value: 0)
-        sig.copy_next(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS_LEN)
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let byte_idx = chain / 2
-            let shift = ((W::N - 1 - byte_idx) * 8) as u256
-            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
-            let digit: usize = ((word >> shift) & 0xff).downcast_truncate()
-            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-        }
-        return Option::Some(
-            Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN)),
-        )
+    // The nibble sum already splits the digits into high and low lanes.
+    let use_lanes = W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0
+    let (total, hi, lo) = if use_lanes {
+        wots_nibble_sum_and_words<W>(digest)
+    } else {
+        (wots_digit_sum<W>(digest), 0, 0)
     }
-
-    if wots_digit_sum<W>(digest) != W::TARGET_SUM {
+    if total != W::TARGET_SUM {
         return Option::None
     }
+
     var rem = wots_normalize_digits<W>(digest)
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
-    let top_shift = (256 - W::DIGIT_BITS) as u256
-    let step_shift = W::DIGIT_BITS as u256
-    if W::BULK_STAGE_SIG {
-        let sig_off = COMPRESSION_OFFSET + W::CHAINS_LEN + 32
-        compression.write_word(offset: sig_off + W::CHAINS_LEN, value: 0)
-        sig.copy_next(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS_LEN)
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let digit: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-        }
+    var sig = signature
+    let staged_offset = if W::BULK_STAGE_SIG {
+        stage_signature<W, C>(signature: mut sig, endpoints_offset: COMPRESSION_OFFSET)
     } else {
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let digit: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            let initial = sig.take_digest<W::N>()
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
+        0
+    }
+    #[unroll]
+    for chain in 0..W::CHAINS {
+        let digit: usize = if use_lanes {
+            let shift = ((W::N - 1 - chain / 2) * 8) as u256
+            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
+            ((word >> shift) & 0xff).downcast_truncate()
+        } else {
+            let next: usize = (rem >> ((256 - W::DIGIT_BITS) as u256)).downcast_truncate()
+            rem <<= W::DIGIT_BITS as u256
+            next
         }
+        let initial = if W::BULK_STAGE_SIG {
+            Digest<W::N>::from_raw(raw: compression.read_word(offset: staged_offset + chain * W::N))
+        } else {
+            sig.take_digest<W::N>()
+        }
+        comp.push_digest(complete_chain<W, H>(domain, chain, digit, value: initial))
     }
     Option::Some(
         Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN)),
