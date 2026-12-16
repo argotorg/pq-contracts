@@ -73,10 +73,10 @@ function checkReorderedTails(address target, VerifierVectors.Vector memory item)
     }
 }
 
-function checkFixedExtent(address target, bytes memory callData, uint256 signatureLength) view {
+function checkSignatureExtent(address target, bytes memory callData, uint256 signatureLength) view {
     // A final bytes tail may end immediately after its data.
-    uint256 end = 4 + 5 * 32 + 32 + signatureLength;
-    require(end <= callData.length);
+    uint256 padding = (32 - signatureLength % 32) % 32;
+    uint256 end = callData.length - padding;
     assembly ("memory-safe") {
         mstore(callData, end)
     }
@@ -93,6 +93,11 @@ function checkFixedExtent(address target, bytes memory callData, uint256 signatu
 contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
+    }
+
+    function testSphincsV2BytesExtent() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        checkSignatureExtent(deploySphincsV2(), verifyCall(item), item.signature.length);
     }
 
     function testSphincsV2BytesReorderedTails() public {
@@ -134,6 +139,11 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
 contract FeSphincs160Test is Sphincs160Vectors {
     function deploySphincs160() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BytesVerifier");
+    }
+
+    function testSphincs160BytesExtent() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        checkSignatureExtent(deploySphincs160(), verifyCall(item), item.signature.length);
     }
 
     function testSphincs160BytesReorderedTails() public {
@@ -305,7 +315,7 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
 
     function testSphincsV2FixedExtent() public {
         Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
-        checkFixedExtent(deploySphincsV2(), verifyCall(item), item.signature.length);
+        checkSignatureExtent(deploySphincsV2(), verifyCall(item), item.signature.length);
     }
 
     function testSphincsV2NonCanonicalOffset() public {
@@ -369,7 +379,7 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
 
     function testSphincs160FixedExtent() public {
         Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
-        checkFixedExtent(deploySphincs160(), verifyCall(item), item.signature.length);
+        checkSignatureExtent(deploySphincs160(), verifyCall(item), item.signature.length);
     }
 
     function testSphincs160NonCanonicalOffset() public {
