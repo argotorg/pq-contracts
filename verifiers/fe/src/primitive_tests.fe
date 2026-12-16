@@ -7,7 +7,9 @@ use ingot::primitives::{
     LeafBuf,
     MemCursor,
     NodeStep,
+    Preimage,
     Scratch,
+    SignatureInput,
     WorkBuf,
     WotsSpec,
     merkle_fold,
@@ -109,7 +111,7 @@ fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
     input.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
     var work = Scratch<80>::new()
     work.write_digest(offset: 0, value: SEED)
-    var rolled = MemCursor::from_span(span: input.span())
+    var rolled = input.span().cursor()
     var bounded = rolled
     let domain = TestDomain {}
     let expected = with (WorkBuf = mut work) {
@@ -130,7 +132,8 @@ fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
         )
     }
     core::assert(actual.to_word() == expected.to_word())
-    core::assert(bounded.len() == 32 - HEIGHT * 16)
+    core::assert(bounded.remaining() == 32 - HEIGHT * 16)
+    core::assert(rolled.remaining() == bounded.remaining())
 }
 
 #[test]
@@ -142,6 +145,28 @@ fn hashsig_bounded_merkle_fold_matches_rolled() {
     compare_merkle_folds<2>(index: 1)
     compare_merkle_folds<2>(index: 2)
     compare_merkle_folds<2>(index: 3)
+}
+
+#[test]
+fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
+    var bytes = MemBuffer::new(32)
+    bytes.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    var signature = bytes.span().cursor()
+    let seed = signature.take_digest<16>()
+    core::assert(signature.remaining() == 16)
+    let value = signature.take_digest<16>()
+    core::assert(signature.remaining() == 0)
+    core::assert(seed == SEED && value == VALUE)
+
+    var work = Scratch<32>::new()
+    let hash = with (WorkBuf = mut work) {
+        var input = Preimage::new()
+        // The second field must overwrite the first store's trailing bytes.
+        input.push_word(seed.raw | 0xffff, len: 16)
+        input.push_digest(value)
+        input.hash()
+    }
+    core::assert(hash == std::evm::crypto::keccak256(bytes.span()))
 }
 
 #[test]
@@ -169,36 +194,38 @@ fn hashsig_primitives_match_spec_preimages() {
 
     var input = MemBuffer::new(32)
     input.write_word(offset: 0, value: VALUE.raw | (VALUE.raw >> 128))
-    var compression = Scratch<{ 32 + MiniWots::CHAINS * MiniWots::N + MiniWots::SIG_STAGING_EXTRA }>::new()
+    var compression = Scratch<{ 32 + MiniWots::CHAINS_LEN + MiniWots::SIG_STAGING_EXTRA }>::new()
     compression.write_digest(offset: 0, value: SEED)
     compression.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 5))
 
     let domain = TestDomain {}
     // Digits 3 and 1. Only the second chain moves, through positions 1 and 2.
-    let cursor = MemCursor::from_span(span: input.span())
+    var cursor = input.span().cursor()
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<MiniWots, TestDomain, MemCursor, 32>(
             digest: Digest<16>::from_raw(raw: 0xd0 << 248),
-            signature: cursor,
+            signature: mut cursor,
             domain,
         )
     }
     let Option::Some(leaf) = leaf_opt else { core::panic() }
     core::assert(leaf.to_word() == 0x845a017a1f89c4c90a30d9cd6cbfedbf << 128)
 
-    var bad_cursor = MemCursor::from_span(span: input.span())
+    var bad_cursor = input.span().cursor()
     let bad_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<MiniWots, TestDomain, MemCursor, 32>(
             digest: Digest<16>::from_raw(raw: 0xc0 << 248),
-            signature: bad_cursor,
+            signature: mut bad_cursor,
             domain,
         )
     }
     let Option::None = bad_opt else { core::panic() }
+    core::assert(cursor.remaining() == 0)
+    core::assert(bad_cursor.remaining() == 32)
 
     input.write_word(offset: 0, value: VALUE.raw >> 128)
     // At leaf index 3, both siblings precede the computed node.
-    var path_cursor = MemCursor::from_span(span: input.span())
+    var path_cursor = input.span().cursor()
     let root = with (WorkBuf = mut work) {
         merkle_fold<16, TestDomain, MemCursor>(
             domain,
@@ -213,29 +240,33 @@ fn hashsig_primitives_match_spec_preimages() {
     // Verify 4-bit LEAST_FIRST fast SWAR path matches compact rolled path.
     var input4 = MemBuffer::new(32)
     input4.write_word(offset: 0, value: 0x1122334455667788 << 192)
-    var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS * MiniWots4Le::N + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
-    var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS * MiniWots4Le::N + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
+    var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
+    var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
     comp_fast.write_digest(offset: 0, value: SEED)
     comp_fast.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
     comp_compact.write_digest(offset: 0, value: SEED)
     comp_compact.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
     // Nibbles of 0x2f, 0x14: sum = 2 + 15 + 1 + 4 = 22.
     let digest4 = Digest<2>::from_raw(raw: 0x2f14 << 240)
+    var fast_cursor = input4.span().cursor()
+    var compact_cursor = fast_cursor
     let fast4 = with (WorkBuf = mut work, LeafBuf = mut comp_fast) {
         wots_complete<MiniWots4Le, TestDomain, MemCursor, 32>(
             digest: digest4,
-            signature: MemCursor::from_span(span: input4.span()),
+            signature: mut fast_cursor,
             domain,
         )
     }
     let compact4 = with (WorkBuf = mut work, LeafBuf = mut comp_compact) {
         wots_complete_compact<MiniWots4Le, TestDomain, MemCursor, 32>(
             digest: digest4,
-            signature: MemCursor::from_span(span: input4.span()),
+            signature: mut compact_cursor,
             domain,
         )
     }
     let Option::Some(f4) = fast4 else { core::panic() }
     let Option::Some(c4) = compact4 else { core::panic() }
     core::assert(f4.to_word() == c4.to_word())
+    core::assert(fast_cursor.remaining() == 24)
+    core::assert(compact_cursor.remaining() == fast_cursor.remaining())
 }

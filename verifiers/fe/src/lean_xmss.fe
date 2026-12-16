@@ -9,15 +9,15 @@ use ingot::primitives::{
     ChainStep,
     Digest,
     LeafBuf,
-    MemCursor,
     NodeStep,
+    Preimage,
     Scratch,
+    SignatureInput,
     WorkBuf,
     WotsParams,
     WotsSpec,
     merkle_fold_bounded_const,
     permutations,
-    read_cursor_digest,
     read_slice_digest,
     wots_complete,
 }
@@ -67,12 +67,12 @@ pub(ingot) trait XmssParams {
     const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
     const INDEX_LEN: usize = 4
     const CHAINS_OFFSET: usize = Self::INDEX_LEN + Self::Wots::N
-    const PATH_OFFSET: usize = Self::CHAINS_OFFSET + Self::Wots::CHAINS * Self::Wots::N
+    const PATH_OFFSET: usize = Self::CHAINS_OFFSET + Self::Wots::CHAINS_LEN
     const SIGNATURE_LEN: usize = Self::PATH_OFFSET + Self::HEIGHT * Self::Wots::N
 
     const PREFIX_LEN: usize = Self::Wots::N + Self::ADDRESS_LEN
     const MESSAGE_INPUT_LEN: usize = Self::PREFIX_LEN + Self::MESSAGE_LEN + Self::Wots::N
-    const LEAF_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::CHAINS * Self::Wots::N
+    const LEAF_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::CHAINS_LEN
     const STEP_INPUT_LEN: usize = Self::PREFIX_LEN + 2 * Self::Wots::N
     const VERIFY_PERMUTATIONS: usize = permutations(bytes: Self::MESSAGE_INPUT_LEN)
         + permutations(bytes: Self::LEAF_INPUT_LEN)
@@ -144,7 +144,7 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     }
 }
 
-pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: SignatureInput>(
     public_key: K,
     message: M,
     signature: S,
@@ -167,24 +167,22 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCurs
         return false
     }
 
-    var cursor = signature
+    var cursor = signature.cursor()
     let root = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: 0)
     let seed = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: X::Wots::N)
-    let raw_index: u32 = (cursor.read_word_prefix() >> 224).downcast_truncate()
-    cursor = cursor.advance(delta: X::INDEX_LEN)
+    let raw_index = cursor.take_be_u32()
     let leaf_index_le = (raw_index as u256) << 224
     let leaf_index = swap_bytes(raw_index) as u64
 
     var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
-    work.write_digest(offset: 0, value: seed)
-    work.write_word(offset: X::Wots::N, value: leaf_index_le | MSG_TAG)
-    work.write_word(offset: X::PREFIX_LEN, value: message.read_word_prefix(offset: 0))
-    work.write_digest(
-        offset: X::PREFIX_LEN + X::MESSAGE_LEN,
-        value: read_cursor_digest<X::Wots::N, S>(cursor),
-    )
-    cursor = cursor.advance(delta: X::Wots::N)
-    let digest = work.digest<X::Wots::N>(len: X::MESSAGE_INPUT_LEN)
+    let digest = with (WorkBuf = mut work) {
+        var input = Preimage::new()
+        input.push_digest(seed)
+        input.push_word(leaf_index_le | MSG_TAG, len: X::ADDRESS_LEN)
+        input.push_message(message, len: X::MESSAGE_LEN)
+        input.push_from(mut cursor, len: X::Wots::N)
+        Digest<X::Wots::N>::from_raw(raw: input.hash())
+    }
 
     var compression = Scratch<X::LEAF_INPUT_LEN>::new()
     compression.write_digest(offset: 0, value: seed)
@@ -194,19 +192,18 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCurs
     work.write_word(offset: X::Wots::N, value: leaf_index_le | CHAIN_TAG)
     let domain = Domain<X> {}
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>, S, X::PREFIX_LEN>(
+        wots_complete<X::Wots, Domain<X>, S::Cursor, X::PREFIX_LEN>(
             digest,
-            signature: cursor,
+            signature: mut cursor,
             domain,
         )
     }
     let Option::Some(leaf) = leaf_opt else { return false }
-    cursor = cursor.advance(delta: X::Wots::CHAINS * X::Wots::N)
 
     // Pre-seed the Merkle node address template once (byte 7 = NODE, rest zero).
     work.write_word(offset: X::Wots::N, value: NODE_TAG)
     with (WorkBuf = mut work) {
-        merkle_fold_bounded_const<X::Wots::N, X::HEIGHT, Domain<X>, S>(
+        merkle_fold_bounded_const<X::Wots::N, X::HEIGHT, Domain<X>, S::Cursor>(
             domain,
             leaf,
             leaf_index,
@@ -215,7 +212,7 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: ByteCurs
     } == root
 }
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
     public_key: K,
     message: M,
     signature: S,
@@ -224,9 +221,5 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
-    verify_with<Parameters, MemSpan, MemSpan, MemCursor>(
-        public_key,
-        message,
-        signature: MemCursor::from_span(span: signature),
-    )
+    verify_slices<MemSpan, MemSpan, MemSpan>(public_key, message, signature)
 }

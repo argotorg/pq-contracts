@@ -3,7 +3,7 @@
 
 use core::MemSpan
 use ingot::lean_sphincs::{self, SphincsParams}
-use ingot::primitives::{ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
 // 0x00 || len(CONTEXT) || "leanSPHINCS:160-v1" (20 bytes, left-aligned in u256).
@@ -33,14 +33,6 @@ impl SphincsParams for Parameters {
     const EXPECTED_PERMUTATIONS: usize = 920
 
     #[inline(always)]
-    fn address_base(layer: u32, tree: u64, tag: u32, keypair: u32) -> u256 {
-        ((layer as u256) << 248)
-            | ((tree as u256) << 184)
-            | ((tag as u256) << 176)
-            | ((keypair as u256) << 144)
-    }
-
-    #[inline(always)]
     fn hash_msg<M: ByteSlice>(
         randomizer: Digest<20>,
         seed: Digest<20>,
@@ -49,13 +41,13 @@ impl SphincsParams for Parameters {
     ) -> (u256, u256)
         uses (work: mut WorkBuf)
     {
-        work.write_word(offset: 0, value: randomizer.raw)
-        work.write_word(offset: 20, value: seed.raw)
-        work.write_word(offset: 40, value: root.raw)
-        work.write_word(offset: 60, value: FRAME)
-        work.write_word(offset: 80, value: message.read_word_prefix(offset: 0))
-        work.write_word(offset: 112, value: message.read_word_prefix(offset: 32))
-        (work.keccak(len: Self::H_MSG_INPUT_LEN), 0)
+        var input = Preimage::new()
+        input.push_digest(randomizer)
+        input.push_digest(seed)
+        input.push_digest(root)
+        input.push_word(FRAME, len: FRAME_LEN)
+        input.push_message(message, len: Self::MESSAGE_LEN)
+        (input.hash(), 0)
     }
 }
 
