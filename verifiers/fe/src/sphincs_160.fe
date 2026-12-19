@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! EIP-8141 leanSPHINCS parameter set (20-byte nodes, 6,772-byte signatures, ethereum/lean-sphincs@b8baf1b).
 
-use core::{MemSpan, Option}
-use core::abi::ByteSource
+use core::{AsBytes, MemSpan, PackedBytes, WordPrefix}
+use core::abi::{ByteSource, BytesView, read_packed}
 use std::abi::CalldataBytesView
 use std::evm::{CallData, revert_empty}
 use ingot::contracts::BYTES_HEAD_END
-use ingot::inputs::ExactBytes
+use ingot::inputs::canonical_end
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
-use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{Preimage, WorkBuf, WotsParams, WotsSpec, read_key_pair}
 
 // Compile-time FIPS 205 pure domain frame:
 // 0x00 || len(CONTEXT) || "leanSPHINCS:160-v1" (20 bytes, left-aligned in u256).
-const CONTEXT: String<18> = "leanSPHINCS:160-v1"
-const CONTEXT_LEN: usize = 18
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-const FRAME: u256 = (((CONTEXT_LEN as u256) << 144) | (CONTEXT as u256)) << 96
+const FRAME_BYTES: PackedBytes<20> = (0 as u8, 18 as u8, "leanSPHINCS:160-v1").as_bytes()
+const FRAME_LEN: usize = FRAME_BYTES.len()
+const FRAME: u256 = FRAME_BYTES.word(0)
 
 pub(ingot) struct Parameters {}
 
@@ -38,11 +37,11 @@ impl SphincsParams for Parameters {
     const EXPECTED_PERMUTATIONS: usize = 920
 
     #[inline(always)]
-    fn hash_msg<M: ByteSlice>(
-        randomizer: Digest<20>,
-        seed: Digest<20>,
-        root: Digest<20>,
-        message: M,
+    fn hash_msg(
+        randomizer: WordPrefix<20>,
+        seed: WordPrefix<20>,
+        root: WordPrefix<20>,
+        message: PackedBytes<40>,
     ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
@@ -51,7 +50,7 @@ impl SphincsParams for Parameters {
         input.push_digest(seed)
         input.push_digest(root)
         input.push_word(FRAME, len: FRAME_LEN)
-        input.push_message(message, len: Self::MESSAGE_LEN)
+        input.push_packed(message)
         MessageDigest<Self> { first: input.hash(), second: 0 }
     }
 }
@@ -64,25 +63,32 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
 
-/// Geas at 5e06f77 returns false for wrong lengths. Correctly sized
-/// arguments must use the exact, zero-padded Solidity encoding.
+/// Geas at 5e06f77 returns false for wrong lengths. Only correctly sized arguments
+/// must use the exact, zero-padded Solidity encoding.
 pub(ingot) fn verify_canonical(
     key: CalldataBytesView,
     message: CalldataBytesView,
     signature: CalldataBytesView,
 ) -> bool {
-    let Option::Some(key) = ExactBytes<PUBLIC_KEY_LEN>::try_from(key) else { return false }
-    let Option::Some(message) = ExactBytes<MESSAGE_LEN>::try_from(message) else { return false }
-    let Option::Some(signature) = ExactBytes<SIGNATURE_LEN>::try_from(signature) else { return false }
+    if key.len() != PUBLIC_KEY_LEN
+        || message.len() != MESSAGE_LEN
+        || signature.len() != SIGNATURE_LEN
+    {
+        return false
+    }
 
-    let key_end = key.canonical_end(BYTES_HEAD_END)
-    let message_end = message.canonical_end(key_end)
-    let signature_end = signature.canonical_end(message_end)
+    let key_view = key.view()
+    let msg_view = message.view()
+    let sig_view = signature.view()
+
+    let key_end = canonical_end(key_view, BYTES_HEAD_END)
+    let message_end = canonical_end(msg_view, key_end)
+    let signature_end = canonical_end(sig_view, message_end)
     if signature_end != CallData::new().len() { revert_empty() }
 
     lean_sphincs::verify_unrolled<Parameters>(
-        public_key: key.as_calldata(),
-        message: message.as_calldata(),
-        signature: signature.as_calldata(),
+        public_key: read_key_pair<20>(key_view.input(), key_view.start()),
+        message: read_packed<MESSAGE_LEN>(msg_view.input(), msg_view.start()),
+        signature: sig_view,
     )
 }

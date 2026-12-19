@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! EIP-8141 leanSPHINCS parameter set (18-byte nodes, 5,646-byte signatures, ethereum/lean-sphincs@e03316d).
 
-use core::MemSpan
+use core::{AsBytes, MemSpan, PackedBytes, WordPrefix}
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
-use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
 // 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
 // Split at 30 + 10 bytes because Fe `String<N>` holds at most 32 bytes.
-const CONTEXT_HEAD: String<30> = "leanSPHINCS:n18:h5.5.18:k16a10"
-const CONTEXT_TAIL: String<10> = "w16v36T340"
-const CONTEXT_LEN: usize = 30 + 10
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-const FRAME_FIRST: u256 = ((CONTEXT_LEN as u256) << 240) | (CONTEXT_HEAD as u256)
-const FRAME_LAST: u256 = (CONTEXT_TAIL as u256) << 176
+const FRAME_BYTES: PackedBytes<42> = (
+    0 as u8,
+    40 as u8,
+    "leanSPHINCS:n18:h5.5.18:k16a10",
+    "w16v36T340",
+).as_bytes()
+const FRAME_LEN: usize = FRAME_BYTES.len()
+const FRAME_FIRST: u256 = FRAME_BYTES.word(0)
+const FRAME_LAST: u256 = FRAME_BYTES.word(1)
 
 pub(ingot) struct Parameters {}
 
@@ -36,11 +39,11 @@ impl SphincsParams for Parameters {
     const EXPECTED_PERMUTATIONS: usize = 829
 
     #[inline(always)]
-    fn hash_msg<M: ByteSlice>(
-        randomizer: Digest<18>,
-        seed: Digest<18>,
-        root: Digest<18>,
-        message: M,
+    fn hash_msg(
+        randomizer: WordPrefix<18>,
+        seed: WordPrefix<18>,
+        root: WordPrefix<18>,
+        message: PackedBytes<36>,
     ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
@@ -50,7 +53,7 @@ impl SphincsParams for Parameters {
         input.push_digest(root)
         input.push_word(FRAME_FIRST, len: 32)
         input.push_word(FRAME_LAST, len: FRAME_LEN - 32)
-        input.push_message(message, len: Self::MESSAGE_LEN)
+        input.push_packed(message)
         MessageDigest<Self> { first: input.hash(), second: 0 }
     }
 }
