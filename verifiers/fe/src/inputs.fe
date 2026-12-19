@@ -50,10 +50,6 @@ impl ByteCursor for Cursor<CallData> {
         self.read_be<u32>()
     }
 
-    // Workaround for Sonatina's inliner multi-use penalty (`inliner/cost.rs`),
-    // which counts scalarizable `local_object_arg` ops on `Cursor<CallData>`
-    // against the 64x unrolled call sites in `SphincsV1::wots_leaf`.
-    #[inline(always)]
     fn take_digest<const N: usize>(mut self) -> WordPrefix<N> {
         self.take<N>()
     }
