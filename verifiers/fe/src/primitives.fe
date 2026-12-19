@@ -423,6 +423,9 @@ pub(ingot) trait WotsParams {
         0
     }
 
+    // Sum pairs of bytes when each byte holds two digits.
+    const NIBBLE_LANES: bool = Self::DIGIT_BITS == 4 && Self::N % 2 == 0
+
     // CTFE SWAR constants for branchless digit summation and ordering.
     const SHIFT_DOWN: u256 = ((32 - Self::N) * 8) as u256
     const MASK_1: u256 = repeat_byte(byte: 0x55, count: Self::N)
@@ -468,7 +471,7 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
         let b = (p + (p >> 4)) & W::MASK_4
         return (b % 0xff).downcast_truncate()
     }
-    if W::DIGIT_BITS == 4 && W::N % 2 == 0 {
+    if W::NIBBLE_LANES {
         return wots_nibble_sum_and_words<W>(digest).0
     }
     var rem = digest.raw
@@ -660,7 +663,7 @@ pub(ingot) fn wots_complete<W: WotsParams, const COMPRESSION_OFFSET: usize, H: C
     Option::Some(leaf)
 }
 
-/// WOTS+C digits in chain order, accepted only if their sum matches the target.
+/// WOTS+C digits in chain order.
 enum WotsDigits<W: WotsParams> {
     Nibbles { hi: u256, lo: u256 },
     Packed { word: u256 },
@@ -669,9 +672,10 @@ enum WotsDigits<W: WotsParams> {
 impl<W: WotsParams> Copy for WotsDigits<W> {}
 
 impl<W: WotsParams> WotsDigits<W> {
+    /// Accept the digest only if its digits sum to the target.
     fn decode(_ digest: Digest<W::N>) -> Option<Self> {
         // Reuse the high and low lanes already split by the nibble sum.
-        if W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
+        if W::BULK_STAGE_SIG && W::NIBBLE_LANES {
             let (sum, hi, lo) = wots_nibble_sum_and_words<W>(digest)
             if sum != W::TARGET_SUM { return Option::None }
             return Option::Some(Self::Nibbles { hi, lo })
@@ -696,26 +700,26 @@ impl<W: WotsParams> WotsDigits<W> {
     }
 }
 
-/// Read chains in order before replacing each input with its endpoint.
+/// Complete each chain exactly once in ascending order, reading its input
+/// before writing its endpoint.
 /// Staged inputs start 32 - N bytes ahead of the endpoints, so a full
 /// word store ends exactly where the next unread input starts.
-struct WotsChains<W: WotsParams, C: ByteCursor> {
+struct WotsChains<W: WotsParams, C: ByteCursor, const ENDPOINTS_OFFSET: usize> {
     signature: C,
-    staged_offset: usize,
     endpoints: LeafCursor,
 }
 
-impl<W: WotsParams, C: ByteCursor> WotsChains<W, C> {
-    #[arithmetic(unchecked)]
-    fn new(_ signature: C, offset: usize) -> Self
+impl<W: WotsParams, C: ByteCursor, const ENDPOINTS_OFFSET: usize> WotsChains<W, C, ENDPOINTS_OFFSET> {
+    const STAGED_OFFSET: usize = ENDPOINTS_OFFSET + W::SIG_STAGING_EXTRA
+
+    fn new(_ signature: C) -> Self
         uses (compression: mut LeafBuf)
     {
-        let endpoints = compression.cursor(offset)
-        let staged_offset = offset + W::SIG_STAGING_EXTRA
+        let endpoints = compression.cursor(offset: ENDPOINTS_OFFSET)
         if W::BULK_STAGE_SIG {
-            signature.stage_words(offset: staged_offset, len: W::CHAINS_LEN, slack: W::SIG_STAGING_EXTRA)
+            signature.stage_words(offset: Self::STAGED_OFFSET, len: W::CHAINS_LEN, slack: W::SIG_STAGING_EXTRA)
         }
-        Self { signature, staged_offset, endpoints }
+        Self { signature, endpoints }
     }
 
     #[arithmetic(unchecked)]
@@ -724,12 +728,18 @@ impl<W: WotsParams, C: ByteCursor> WotsChains<W, C> {
         uses (work: mut WorkBuf, compression: mut LeafBuf)
     {
         let initial = if W::BULK_STAGE_SIG {
-            let offset = self.staged_offset + chain * W::N
+            let offset = Self::STAGED_OFFSET + chain * W::N
             Digest<W::N>::from_raw(raw: compression.read_word(offset))
         } else {
             self.signature.take_digest<W::N>()
         }
         self.endpoints.push_digest(complete_chain<W>(domain, chain, digit, value: initial))
+    }
+
+    fn finish(self) -> Digest<W::N>
+        uses (compression: mut LeafBuf)
+    {
+        Digest<W::N>::from_raw(raw: compression.keccak(len: ENDPOINTS_OFFSET + W::CHAINS_LEN))
     }
 }
 
@@ -743,14 +753,12 @@ fn wots_leaf<W: WotsParams, const COMPRESSION_OFFSET: usize, H: ChainStep<W::N>,
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
     let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
-    var chains = WotsChains<W, C>::new(signature, offset: COMPRESSION_OFFSET)
+    var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
     #[unroll]
     for chain in 0..W::CHAINS {
         chains.complete(chain, digit: digits.at(chain), domain)
     }
-    Option::Some(
-        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN)),
-    )
+    Option::Some(chains.finish())
 }
 
 /// Rolled WOTS+C completion for standalone compact verifiers.
