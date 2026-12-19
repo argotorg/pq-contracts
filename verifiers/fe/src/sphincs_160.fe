@@ -64,8 +64,8 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
 
-/// Geas returns false for any wrong length. Only correctly sized arguments
-/// must use the exact, zero-padded Solidity encoding.
+/// Geas at 5e06f77 returns false for wrong lengths. Correctly sized
+/// arguments must use the exact, zero-padded Solidity encoding.
 pub(ingot) fn verify_canonical(
     key: CalldataBytesView,
     message: CalldataBytesView,

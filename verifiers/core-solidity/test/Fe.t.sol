@@ -167,24 +167,15 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
     }
 }
 
-contract FeSphincs160Test is Sphincs160Vectors {
-    function deploySphincs160() internal override returns (address) {
-        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BytesVerifier");
-    }
-
+abstract contract FeSphincs160Canonical is Sphincs160Vectors {
     function testSphincs160BytesFastPath() public {
         Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
         checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
     }
 
-    function expectRevertEmpty(address target, bytes memory input) private view {
+    function expectRevertEmpty(address target, bytes memory input) internal view {
         (bool ok, bytes memory ret) = target.staticcall(input);
         require(!ok && ret.length == 0, "expected empty revert");
-    }
-
-    function expectFalse(address target, bytes memory input) private view {
-        (bool ok, bytes memory ret) = target.staticcall(input);
-        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "expected false");
     }
 
     function testSphincs160BytesExtent() public {
@@ -239,6 +230,17 @@ contract FeSphincs160Test is Sphincs160Vectors {
         }
         expectRevertEmpty(target, input);
     }
+}
+
+contract FeSphincs160Test is FeSphincs160Canonical {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BytesVerifier");
+    }
+
+    function expectFalse(address target, bytes memory input) private view {
+        (bool ok, bytes memory ret) = target.staticcall(input);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "expected false");
+    }
 
     function testSphincs160BytesLengthPrecedence() public {
         address target = deploySphincs160();
@@ -256,6 +258,36 @@ contract FeSphincs160Test is Sphincs160Vectors {
         input = verifyCall(item);
         input[172] = 0x01; // Dirty key padding, but the signature has the wrong length.
         expectFalse(target, input);
+    }
+}
+
+contract FeSphincs160StandaloneTest is FeSphincs160Canonical {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160Standalone");
+    }
+
+    // Geas #138 rejects wrong lengths even when the ABI is otherwise well formed.
+    function badLengths(address target, Vector memory item, bool) internal view override {
+        uint256[3] memory fieldLengths = [uint256(0), 39, 41];
+        uint256[3] memory sigLengths = [uint256(0), 6771, 6773];
+        for (uint256 i; i < fieldLengths.length; ++i) {
+            bytes memory field = new bytes(fieldLengths[i]);
+            bytes memory sig = new bytes(sigLengths[i]);
+            expectRevertEmpty(target, verifyCall(Vector(field, item.message, item.signature, false)));
+            expectRevertEmpty(target, verifyCall(Vector(item.key, field, item.signature, false)));
+            expectRevertEmpty(target, verifyCall(Vector(item.key, item.message, sig, false)));
+        }
+    }
+
+    function testSphincs160StandaloneEnvelope() public {
+        address target = deploySphincs160();
+        bytes memory input = verifyCall(vector(fixtureFunctions("sphincs_160"), 0, false));
+        (bool ok, bytes memory ret) = target.call{value: 1}(input);
+        require(!ok && ret.length == 0, "unexpected payable verifier");
+        input[0] ^= 0x01;
+        expectRevertEmpty(target, input);
+        expectRevertEmpty(target, hex"de8f50a1");
+        expectRevertEmpty(target, verifyCall(Vector("", "", "", false)));
     }
 }
 
