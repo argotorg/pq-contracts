@@ -73,6 +73,18 @@ function checkReorderedTails(address target, VerifierVectors.Vector memory item)
     }
 }
 
+// Fixture 0 fits these budgets with the unrolled trees on both ABIs.
+// The compact paths take over 84k and 92k gas respectively.
+uint256 constant SPHINCS_144_GAS = 72_000;
+uint256 constant SPHINCS_160_GAS = 79_000;
+
+function checkFastPath(address target, bytes memory input, uint256 gasBudget) view {
+    require(target.code.length <= 24_576, "verifier exceeds EIP-170");
+    (bool ok, bytes memory ret) = target.staticcall{gas: gasBudget}(input);
+    require(ok, "canonical call failed within gas budget");
+    require(abi.decode(ret, (bool)), "canonical signature rejected");
+}
+
 function checkSignatureExtent(address target, bytes memory callData, uint256 signatureLength) view {
     // A final bytes tail may end immediately after its data.
     uint256 padding = (32 - signatureLength % 32) % 32;
@@ -109,6 +121,11 @@ function checkMovedSignature(address target, bytes memory input, uint256 authPat
 contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
+    }
+
+    function testSphincsV2BytesFastPath() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        checkFastPath(deploySphincsV2(), verifyCall(item), SPHINCS_144_GAS);
     }
 
     function testSphincsV2BytesExtent() public {
@@ -150,6 +167,11 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
 contract FeSphincs160Test is Sphincs160Vectors {
     function deploySphincs160() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BytesVerifier");
+    }
+
+    function testSphincs160BytesFastPath() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
     }
 
     function testSphincs160BytesExtent() public {
@@ -319,6 +341,11 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
         }
     }
 
+    function testSphincsV2FixedFastPath() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        checkFastPath(deploySphincsV2(), verifyCall(item), SPHINCS_144_GAS);
+    }
+
     function testSphincsV2FixedExtent() public {
         Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
         checkSignatureExtent(deploySphincsV2(), verifyCall(item), item.signature.length);
@@ -376,6 +403,11 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
             bytes32 dirtyLast = (mask & 4) != 0 ? (last | bytes32(uint256(1))) : last;
             require(!verifier.verify(dirtySeed, dirtyRoot, first, dirtyLast, item.signature), "dirty padding accepted");
         }
+    }
+
+    function testSphincs160FixedFastPath() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
     }
 
     function testSphincs160FixedExtent() public {

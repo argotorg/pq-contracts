@@ -14,17 +14,21 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     merkle_fold,
-    merkle_fold_bounded_const,
+    merkle_fold_bounded,
     permutations,
     read_slice_digest,
     wots_complete,
     wots_complete_compact,
+    write_ordered_pair,
 }
 
-// Both ABI paths share the unrolled WOTS function. Standalone memory
-// verification uses compact loops for both WOTS and the trees.
-pub(ingot) const UNROLLED: bool = false
-const COMPACT: bool = true
+/// Both calldata layouts share unrolled WOTS. Only the memory verifier
+/// needs compact loops for both WOTS and the trees.
+enum Mode {
+    Unrolled,
+    CompactTrees,
+    Compact,
+}
 
 // Address tags shared by both designs (primary spec §I.3, newer spec §A.3).
 const WOTS_HASH: u32 = 0
@@ -43,7 +47,8 @@ pub(ingot) const fn valid_sphincs<S: SphincsParams>() -> bool {
     let fors_bytes = byte_count(bits: S::FORS_TREES * S::FORS_HEIGHT)
     let tree_bytes = byte_count(bits: heights[1] + heights[2])
     let leaf_bytes = byte_count(bits: heights[0])
-    S::Wots::N > 0 && S::Wots::N <= 32
+    S::LAYERS == 3
+        && S::Wots::N > 0 && S::Wots::N <= 32
         && S::ADDRESS_LEN >= 8 && S::ADDRESS_LEN <= 32
         && S::MESSAGE_LEN > 0
         && heights[0] + heights[1] + heights[2] <= 64
@@ -71,9 +76,6 @@ pub(ingot) trait SphincsParams {
     const EXPECTED_SIGNATURE_LEN: usize
     const EXPECTED_CALLS: usize
     const EXPECTED_PERMUTATIONS: usize
-
-    // Limit the number of address bases kept live on the EVM stack.
-    const HOIST_LEVELS: usize = 9
 
     const LAYERS: usize = 3
     const COUNTER_LEN: usize = 4
@@ -274,49 +276,45 @@ fn fors_leaf<S: SphincsParams>(digest: (u256, u256), opening: usize) -> u64 {
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn fors_tree<S: SphincsParams, C: ByteCursor>(
-    fors_base: u256,
-    tree_number: u64,
-    local_leaf: u64,
+fn fors_tree<S: SphincsParams, C: ByteCursor, const MODE: Mode>(
+    domain: Domain<S>,
+    digest: (u256, u256),
+    opening: usize,
     signature: mut C,
 ) -> Digest<S::Wots::N>
     uses (work: mut WorkBuf)
 {
-    let n = S::Wots::N
+    let local_leaf = fors_leaf<S>(digest, opening)
+    let tree_number: u64 = opening.downcast_unchecked()
     let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
     let leaf_index = (tree_number << height_shift) | local_leaf
-    signature.write_next_word(offset: S::PREFIX, len: n)
-    work.write_word(offset: S::PREFIX - 32, value: fors_base | (leaf_index as u256))
-    var index = leaf_index
-    #[unroll]
-    for level in 1..(S::FORS_HEIGHT + 1) {
-        let right_bit: usize = (index & 1).downcast_truncate()
-        let node_off = S::PREFIX + right_bit * n
-        let node = if level == 1 {
-            work.keccak(len: S::ONE_NODE_INPUT)
-        } else {
-            work.keccak(len: S::TWO_NODE_INPUT)
+    signature.write_next_word(offset: S::PREFIX, len: S::Wots::N)
+    domain.write_node_adrs(height: 0, index: leaf_index)
+    let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
+    // The global FORS index retains the opening number at the root.
+    if let Mode::Unrolled = MODE {
+        var node = leaf
+        var index = leaf_index
+        #[unroll]
+        for level in 1..(S::FORS_HEIGHT + 1) {
+            write_ordered_pair<S::Wots::N, C>(
+                offset: S::PREFIX, node, sibling: mut signature, right_bit: (index & 1).downcast_truncate(),
+            )
+            index = if level == S::FORS_HEIGHT { tree_number } else { index >> 1 }
+            domain.write_node_adrs(height: level, index)
+            node = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::TWO_NODE_INPUT))
         }
-        work.write_word(offset: node_off, value: node)
-        signature.copy_next(dest: work.ptr_at(offset: (S::PREFIX + S::PREFIX + n) - node_off), len: n)
-        // FORS addresses use a global index. The last parent is the opening
-        // number, and its direction still needs the low-bit mask above.
-        index = if level == S::FORS_HEIGHT { tree_number } else { index >> 1 }
-        // Reuse the first few height tags across trees. Hoisting them
-        // all spills the live address bases on the EVM stack.
-        let adrs_word = if level <= S::HOIST_LEVELS {
-            (fors_base | ((level as u256) << 32)) | (index as u256)
-        } else {
-            fors_base | (((level as u256) << 32) | (index as u256))
-        }
-        work.write_word(offset: S::PREFIX - 32, value: adrs_word)
+        node
+    } else {
+        merkle_fold<S::Wots::N, Domain<S>, C, true>(
+            domain, leaf, leaf_index, height: S::FORS_HEIGHT, signature: mut signature,
+        )
     }
-    Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::TWO_NODE_INPUT))
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn recover_fors<S: SphincsParams, C: ByteCursor>(
+fn recover_fors<S: SphincsParams, C: ByteCursor, const MODE: Mode>(
     seed_tail: u256,
     tree: u64,
     keypair: u32,
@@ -329,23 +327,38 @@ fn recover_fors<S: SphincsParams, C: ByteCursor>(
         offset: S::Wots::N,
         value: S::address_base(layer: 0, tree, tag: FORS_ROOTS, keypair),
     )
-    let fors_base = packed_adrs_base<S>(seed_tail, layer: 0, tree, tag: FORS_TREE, keypair)
+    let domain = Domain<S> {
+        adrs_word_base: packed_adrs_base<S>(seed_tail, layer: 0, tree, tag: FORS_TREE, keypair),
+    }
 
     var comp = compression.cursor(offset: S::PREFIX)
-    #[unroll]
-    for opening in 0..S::FORS_TREES {
-        let local_leaf = fors_leaf<S>(digest, opening)
-        let tree_number: u64 = opening.downcast_unchecked()
-        let root = fors_tree<S, C>(
-            fors_base, tree_number, local_leaf, signature: mut signature,
-        )
-        comp.push_digest(root)
+    if let Mode::Unrolled = MODE {
+        #[unroll]
+        for opening in 0..S::FORS_TREES {
+            let root = fors_tree<S, C, MODE>(domain, digest, opening, signature: mut signature)
+            comp.push_digest(root)
+        }
+    } else {
+        #[unroll(never)]
+        for opening in 0..S::FORS_TREES {
+            let root = fors_tree<S, C, MODE>(domain, digest, opening, signature: mut signature)
+            comp.push_digest(root)
+        }
     }
     Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
 
 /// Consume the low bits of the hypertree index as this layer's leaf.
 /// The remaining bits name its tree and become the next layer's index.
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn take_layer_leaf(index: mut u64, height: usize) -> u64 {
+    let shift: u64 = height.downcast_unchecked()
+    let leaf = index & (((1 as u64) << shift) - 1)
+    index >>= shift
+    leaf
+}
+
 /// Hash the current root and counter, then stage both WOTS addresses.
 #[arithmetic(unchecked)]
 #[inline(always)]
@@ -358,9 +371,7 @@ fn prepare_layer<S: SphincsParams, C: ByteCursor>(
 ) -> (u64, Digest<S::Wots::N>)
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    let shift: u64 = height.downcast_unchecked()
-    let leaf_index = index & (((1 as u64) << shift) - 1)
-    index >>= shift
+    let leaf_index = take_layer_leaf(index: mut index, height)
     let tree = index
     let keypair: u32 = leaf_index.downcast_unchecked()
 
@@ -384,38 +395,6 @@ fn prepare_layer<S: SphincsParams, C: ByteCursor>(
     (leaf_index, digest)
 }
 
-#[arithmetic(unchecked)]
-#[inline(always)]
-fn verify_layer<S: SphincsParams, const LAYER: usize, const HEIGHT: usize, C: ByteCursor>(
-    seed_tail: u256,
-    current: Digest<S::Wots::N>,
-    index: mut u64,
-    cursor: mut C,
-) -> Option<Digest<S::Wots::N>>
-    uses (work: mut WorkBuf, compression: mut LeafBuf)
-{
-    let layer: u32 = LAYER.downcast_unchecked()
-    let (leaf_index, digest) = prepare_layer<S, C>(
-        layer, height: HEIGHT, index: mut index, current, cursor: mut cursor,
-    )
-    let Option::Some(leaf) = wots_complete<S::Wots, WotsDomain<S>, C, S::PREFIX>(
-        digest,
-        signature: mut cursor,
-        domain: WotsDomain<S> {},
-    ) else { return Option::None }
-
-    let tree_domain = Domain<S> {
-        adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: index, tag: TREE, keypair: 0),
-    }
-    let root = merkle_fold_bounded_const<S::Wots::N, HEIGHT, Domain<S>, C>(
-        domain: tree_domain,
-        leaf,
-        leaf_index,
-        signature: mut cursor,
-    )
-    Option::Some(root)
-}
-
 /// Tree and leaf fields occupy separate byte-aligned slots in H_msg.
 /// Read the low bits of each to discard the unused high bits.
 #[arithmetic(unchecked)]
@@ -435,12 +414,12 @@ pub(ingot) fn verify_slices<
     K: ByteSlice,
     M: ByteSlice,
     I: SignatureInput,
-    const COMPACT_WOTS: bool,
 >(
     public_key: K,
     message: M,
     signature: I,
     compact_trees: bool,
+    compact_wots: bool,
 ) -> bool
     where valid_sphincs<S>()
 {
@@ -456,10 +435,12 @@ pub(ingot) fn verify_slices<
     with (WorkBuf = mut work, LeafBuf = mut compression) {
         // Dispatch before reading the signature so the unrolled path can
         // fold the known calldata start into every cursor advance.
-        if compact_trees {
-            verify_with_bufs<S, K, M, I, COMPACT, COMPACT_WOTS>(public_key, message, signature)
+        if compact_wots {
+            verify_with_bufs<S, K, M, I, Mode::Compact>(public_key, message, signature)
+        } else if compact_trees {
+            verify_with_bufs<S, K, M, I, Mode::CompactTrees>(public_key, message, signature)
         } else {
-            verify_with_bufs<S, K, M, I, UNROLLED, UNROLLED>(public_key, message, signature)
+            verify_with_bufs<S, K, M, I, Mode::Unrolled>(public_key, message, signature)
         }
     }
 }
@@ -471,8 +452,7 @@ fn verify_with_bufs<
     K: ByteSlice,
     M: ByteSlice,
     I: SignatureInput,
-    const COMPACT_TREES: bool,
-    const COMPACT_WOTS: bool,
+    const MODE: Mode,
 >(
     public_key: K,
     message: M,
@@ -496,38 +476,18 @@ fn verify_with_bufs<
     let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
     var index = (tree << bottom_height) | leaf
     let keypair: u32 = leaf.downcast_unchecked()
-    if COMPACT_TREES {
-        let fors_root = recover_fors_compact<S, I::Cursor>(seed_tail, tree, keypair, digest, cursor: mut cursor)
-        return verify_layers_compact<S, I::Cursor, COMPACT_WOTS>(
-            seed_tail,
-            leaf: fors_root,
-            root,
-            index: mut index,
-            cursor: mut cursor,
-        )
+    var current = recover_fors<S, I::Cursor, MODE>(seed_tail, tree, keypair, digest, signature: mut cursor)
+
+    // Unroll all three layers so each Merkle fold has a constant height.
+    let heights = S::LAYER_HEIGHTS
+    #[unroll]
+    for layer in 0..S::LAYERS {
+        let Option::Some(parent) = verify_layer<S, I::Cursor, MODE>(
+            seed_tail, layer, height: heights[layer], current, index: mut index, cursor: mut cursor,
+        ) else { return false }
+        current = parent
     }
-
-    let fors_root = recover_fors<S, I::Cursor>(seed_tail, tree, keypair, digest, signature: mut cursor)
-
-    let Option::Some(layer0) = verify_layer<S, 0, { S::LAYER_HEIGHTS[0] }, I::Cursor>(
-        seed_tail,
-        current: fors_root,
-        index: mut index,
-        cursor: mut cursor,
-    ) else { return false }
-    let Option::Some(layer1) = verify_layer<S, 1, { S::LAYER_HEIGHTS[1] }, I::Cursor>(
-        seed_tail,
-        current: layer0,
-        index: mut index,
-        cursor: mut cursor,
-    ) else { return false }
-    let Option::Some(layer2) = verify_layer<S, 2, { S::LAYER_HEIGHTS[2] }, I::Cursor>(
-        seed_tail,
-        current: layer1,
-        index: mut index,
-        cursor: mut cursor,
-    ) else { return false }
-    layer2 == root
+    current == root
 }
 
 #[arithmetic(unchecked)]
@@ -544,102 +504,50 @@ pub(ingot) fn verify_unrolled<
 ) -> bool
     where valid_sphincs<S>()
 {
-    verify_slices<S, K, M, I, UNROLLED>(public_key, message, signature, compact_trees: UNROLLED)
+    verify_slices<S, K, M, I>(public_key, message, signature, compact_trees: false, compact_wots: false)
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn recover_fors_compact<S: SphincsParams, C: ByteCursor>(
+fn verify_layer<S: SphincsParams, C: ByteCursor, const MODE: Mode>(
     seed_tail: u256,
-    tree: u64,
-    keypair: u32,
-    digest: (u256, u256),
-    cursor: mut C,
-) -> Digest<S::Wots::N>
-    uses (work: mut WorkBuf, compression: mut LeafBuf)
-{
-    compression.write_word(
-        offset: S::Wots::N,
-        value: S::address_base(layer: 0, tree, tag: FORS_ROOTS, keypair),
-    )
-    let fors_domain = Domain<S> {
-        adrs_word_base: packed_adrs_base<S>(seed_tail, layer: 0, tree, tag: FORS_TREE, keypair),
-    }
-    let height_shift: u64 = S::FORS_HEIGHT.downcast_unchecked()
-    #[unroll(never)]
-    for opening in 0..S::FORS_TREES {
-        let leaf_idx = fors_leaf<S>(digest, opening)
-        let tree_number: u64 = opening.downcast_unchecked()
-        let leaf_index = (tree_number << height_shift) | leaf_idx
-        let sk = cursor.take_digest<S::Wots::N>()
-        work.write_word(offset: S::PREFIX, value: sk.raw)
-        work.write_word(offset: S::PREFIX - 32, value: fors_domain.adrs_word_base | (leaf_index as u256))
-        let fors_leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
-        let fors_root = merkle_fold<S::Wots::N, Domain<S>, C>(
-            domain: fors_domain,
-            leaf: fors_leaf,
-            leaf_index,
-            height: S::FORS_HEIGHT,
-            signature: mut cursor,
-        )
-        // These masks preserve the loop index and expose its range to
-        // the optimizer. They keep the compact path within the code budget.
-        let idx = if S::FORS_TREES <= 16 {
-            opening & 15
-        } else if S::FORS_TREES <= 32 {
-            opening & 31
-        } else {
-            opening
-        }
-        compression.write_word(offset: S::PREFIX + idx * S::Wots::N, value: fors_root.raw)
-    }
-    Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
-}
-
-#[arithmetic(unchecked)]
-#[inline(always)]
-fn verify_layers_compact<S: SphincsParams, C: ByteCursor, const COMPACT_WOTS: bool>(
-    seed_tail: u256,
-    leaf: Digest<S::Wots::N>,
-    root: Digest<S::Wots::N>,
+    layer: usize,
+    height: usize,
+    current: Digest<S::Wots::N>,
     index: mut u64,
     cursor: mut C,
-) -> bool
+) -> Option<Digest<S::Wots::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    var current = leaf
-    let heights = S::LAYER_HEIGHTS
-    #[unroll(never)]
-    for layer_idx in 0..S::LAYERS {
-        let h = heights[layer_idx]
-        let layer: u32 = layer_idx.downcast_unchecked()
-        let (leaf_index, digest) = prepare_layer<S, C>(
-            layer, height: h, index: mut index, current, cursor: mut cursor,
+    let layer_id: u32 = layer.downcast_unchecked()
+    let (leaf_index, digest) = prepare_layer<S, C>(
+        layer: layer_id, height, index: mut index, current, cursor: mut cursor,
+    )
+    let domain = WotsDomain<S> {}
+    let leaf = if let Mode::Compact = MODE {
+        wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
+            digest, signature: mut cursor, domain,
         )
-        let domain = WotsDomain<S> {}
-        let leaf = if COMPACT_WOTS {
-            wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
-                digest, signature: mut cursor, domain,
-            )
-        } else {
-            wots_complete<S::Wots, WotsDomain<S>, C, S::PREFIX>(
-                digest, signature: mut cursor, domain,
-            )
-        }
-        let Option::Some(wots_leaf) = leaf else { return false }
-
-        let tree_domain = Domain<S> {
-            adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: index, tag: TREE, keypair: 0),
-        }
-        current = merkle_fold<S::Wots::N, Domain<S>, C>(
-            domain: tree_domain,
-            leaf: wots_leaf,
-            leaf_index,
-            height: h,
-            signature: mut cursor,
+    } else {
+        wots_complete<S::Wots, WotsDomain<S>, C, S::PREFIX>(
+            digest, signature: mut cursor, domain,
         )
     }
-    current == root
+    let Option::Some(wots_leaf) = leaf else { return Option::None }
+
+    let tree_domain = Domain<S> {
+        adrs_word_base: packed_adrs_base<S>(seed_tail, layer: layer_id, tree: index, tag: TREE, keypair: 0),
+    }
+    let parent = if let Mode::Unrolled = MODE {
+        merkle_fold_bounded<S::Wots::N, Domain<S>, C>(
+            domain: tree_domain, leaf: wots_leaf, leaf_index, height, signature: mut cursor,
+        )
+    } else {
+        merkle_fold<S::Wots::N, Domain<S>, C, false>(
+            domain: tree_domain, leaf: wots_leaf, leaf_index, height, signature: mut cursor,
+        )
+    }
+    Option::Some(parent)
 }
 
 #[inline(never)]
@@ -650,7 +558,9 @@ pub(ingot) fn verify_compact<S: SphincsParams, M: ByteSlice>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    verify_slices<S, MemSpan, M, MemSpan, COMPACT>(public_key, message, signature, compact_trees: COMPACT)
+    verify_slices<S, MemSpan, M, MemSpan>(
+        public_key, message, signature, compact_trees: true, compact_wots: true,
+    )
 }
 
 pub(ingot) fn verify<S: SphincsParams>(

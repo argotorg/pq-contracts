@@ -3,7 +3,7 @@
 
 use core::{Copy, MemSpan, Option}
 use core::num::swap_bytes
-use core::ops::{Eq, WrappingMul}
+use core::ops::Eq
 use core::ptr::{self, FixedMemBuffer}
 use std::evm::crypto::keccak256
 
@@ -31,6 +31,20 @@ pub(ingot) trait ByteCursor: Copy {
     fn peek_word(self) -> u256
     /// Copy exactly len bytes to a writable range and consume them.
     fn copy_next(mut self, dest: *u8, len: usize)
+
+    /// Stage len bytes without advancing the caller. Reserve 32 writable
+    /// bytes after the payload. Initialize at least slack (at most 32) of
+    /// them so the last word load sees no uninitialized scratch bytes.
+    /// Only the payload prefix of that word is significant.
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn stage_words(self, offset: usize, len: usize, slack: usize)
+        uses (compression: mut LeafBuf)
+    {
+        compression.write_word(offset: offset + len, value: 0)
+        var source = self
+        source.copy_next(dest: compression.ptr_at(offset), len)
+    }
 
     /// Append up to one word to a padded preimage. Only the requested
     /// prefix belongs to the field, even though the store spans 32 bytes.
@@ -431,11 +445,7 @@ pub(ingot) trait WotsParams {
     const MASK_1: u256 = repeat_byte(byte: 0x55, count: Self::N)
     const MASK_2: u256 = repeat_byte(byte: 0x33, count: Self::N)
     const MASK_4: u256 = repeat_byte(byte: 0x0f, count: Self::N)
-    const MUL_ONES_8: u256 = repeat_byte(byte: 0x01, count: Self::N)
     const MASK_BYTE_PAIRS: u256 = repeat_u16(lane: 0x00ff, count: Self::N / 2)
-    const MUL_ONES_16: u256 = repeat_u16(lane: 0x0001, count: Self::N / 2)
-    const SUM_SHIFT_8: u256 = ((Self::N - 1) * 8) as u256
-    const SUM_SHIFT_16: u256 = ((Self::N - 2) * 8) as u256
 }
 
 impl<
@@ -458,8 +468,18 @@ fn wots_nibble_sum_and_words<W: WotsParams>(digest: Digest<W::N>) -> (usize, u25
     let lo = d & W::MASK_4
     let b = hi + lo
     let h = (b + (b >> 8)) & W::MASK_BYTE_PAIRS
-    let total: usize = ((h.wrapping_mul(W::MUL_ONES_16) >> W::SUM_SHIFT_16) & 0xffff).downcast_truncate()
+    // Each 16-bit lane has weight 1 modulo 65535. The sum is at most 32 * 2 * 15 = 960.
+    let total: usize = (h % 0xffff).downcast_truncate()
     (total, hi, lo)
+}
+
+/// Read one digit from the lanes already split for the target sum.
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn nibble_at<W: WotsParams>(hi: u256, lo: u256, chain: usize) -> usize {
+    let shift = ((W::N - 1 - chain / 2) * 8) as u256
+    let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
+    ((word >> shift) & 0xff).downcast_truncate()
 }
 
 /// Sum of the `W::CHAINS` base-`2^W::DIGIT_BITS` digits in the top `W::N` bytes.
@@ -467,12 +487,12 @@ fn wots_nibble_sum_and_words<W: WotsParams>(digest: Digest<W::N>) -> (usize, u25
 #[arithmetic(unchecked)]
 #[inline(always)]
 pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
+    // Each byte has weight 1 modulo 255. At 21 bytes the maximum sum is 252.
     if W::DIGIT_BITS == 2 && W::N <= 21 {
         let d = digest.raw >> W::SHIFT_DOWN
         let p = (d & W::MASK_2) + ((d >> 2) & W::MASK_2)
         let b = (p + (p >> 4)) & W::MASK_4
-        let total: usize = ((b.wrapping_mul(W::MUL_ONES_8) >> W::SUM_SHIFT_8) & 0xff).downcast_truncate()
-        return total
+        return (b % 0xff).downcast_truncate()
     }
     if W::DIGIT_BITS == 4 && W::N % 2 == 0 {
         return wots_nibble_sum_and_words<W>(digest).0
@@ -538,96 +558,88 @@ pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
 )
     uses (work: mut WorkBuf)
 {
+    // The full-word store can overlap the other slot. Copy the sibling
+    // last so that exactly N bytes of each child enter the hash.
     let node_off = offset + right_bit * N
     work.write_word(offset: node_off, value: node.raw)
     let sib_off = (offset + offset + N) - node_off
     sibling.copy_next(dest: work.ptr_at(offset: sib_off), len: N)
 }
 
+/// Start at the message digit. Literal starts in the base-four and
+/// base-sixteen dispatchers let the compiler unroll each tail.
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn chain_tail_w16<const N: usize, const FROM: usize, H: ChainStep<N>>(
+fn chain_tail<W: WotsParams, H: ChainStep<W::N>>(
+    from: usize,
     domain: H,
     chain: usize,
-    value: Digest<N>,
-) -> Digest<N>
+    value: Digest<W::N>,
+) -> Digest<W::N>
     uses (work: mut WorkBuf)
 {
     var v = value
-    if FROM <= 0 { v = domain.step_hash(chain, from: 0, value: v) }
-    if FROM <= 1 { v = domain.step_hash(chain, from: 1, value: v) }
-    if FROM <= 2 { v = domain.step_hash(chain, from: 2, value: v) }
-    if FROM <= 3 { v = domain.step_hash(chain, from: 3, value: v) }
-    if FROM <= 4 { v = domain.step_hash(chain, from: 4, value: v) }
-    if FROM <= 5 { v = domain.step_hash(chain, from: 5, value: v) }
-    if FROM <= 6 { v = domain.step_hash(chain, from: 6, value: v) }
-    if FROM <= 7 { v = domain.step_hash(chain, from: 7, value: v) }
-    if FROM <= 8 { v = domain.step_hash(chain, from: 8, value: v) }
-    if FROM <= 9 { v = domain.step_hash(chain, from: 9, value: v) }
-    if FROM <= 10 { v = domain.step_hash(chain, from: 10, value: v) }
-    if FROM <= 11 { v = domain.step_hash(chain, from: 11, value: v) }
-    if FROM <= 12 { v = domain.step_hash(chain, from: 12, value: v) }
-    if FROM <= 13 { v = domain.step_hash(chain, from: 13, value: v) }
-    if FROM <= 14 { v = domain.step_hash(chain, from: 14, value: v) }
+    #[unroll]
+    for step in from..W::MAX_DIGIT {
+        v = domain.step_hash(chain, from: step, value: v)
+    }
     v
 }
 
-/// Dispatch a base-16 WOTS+C chain via a dense `match` that Sonatina lowers
-/// to an O(1) packed `PUSH32` jump table with zero bounds check (`digit <= 15`).
+/// Dispatch a base-16 WOTS+C chain through a packed jump table.
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn chain_w16<const N: usize, H: ChainStep<N>>(
+fn chain_w16<W: WotsParams, H: ChainStep<W::N>>(
     domain: H,
     chain: usize,
     digit: usize,
-    value: Digest<N>,
-) -> Digest<N>
+    value: Digest<W::N>,
+) -> Digest<W::N>
     uses (work: mut WorkBuf)
 {
+    // Shortest tail first. After unrolling, Sonatina lays these arms out
+    // in reverse order so each longer tail falls through to the next.
     match digit {
-        0 => chain_tail_w16<N, 0, H>(domain, chain, value),
-        1 => chain_tail_w16<N, 1, H>(domain, chain, value),
-        2 => chain_tail_w16<N, 2, H>(domain, chain, value),
-        3 => chain_tail_w16<N, 3, H>(domain, chain, value),
-        4 => chain_tail_w16<N, 4, H>(domain, chain, value),
-        5 => chain_tail_w16<N, 5, H>(domain, chain, value),
-        6 => chain_tail_w16<N, 6, H>(domain, chain, value),
-        7 => chain_tail_w16<N, 7, H>(domain, chain, value),
-        8 => chain_tail_w16<N, 8, H>(domain, chain, value),
-        9 => chain_tail_w16<N, 9, H>(domain, chain, value),
-        10 => chain_tail_w16<N, 10, H>(domain, chain, value),
-        11 => chain_tail_w16<N, 11, H>(domain, chain, value),
-        12 => chain_tail_w16<N, 12, H>(domain, chain, value),
-        13 => chain_tail_w16<N, 13, H>(domain, chain, value),
-        14 => chain_tail_w16<N, 14, H>(domain, chain, value),
+        14 => chain_tail<W, H>(from: 14, domain, chain, value),
+        13 => chain_tail<W, H>(from: 13, domain, chain, value),
+        12 => chain_tail<W, H>(from: 12, domain, chain, value),
+        11 => chain_tail<W, H>(from: 11, domain, chain, value),
+        10 => chain_tail<W, H>(from: 10, domain, chain, value),
+        9 => chain_tail<W, H>(from: 9, domain, chain, value),
+        8 => chain_tail<W, H>(from: 8, domain, chain, value),
+        7 => chain_tail<W, H>(from: 7, domain, chain, value),
+        6 => chain_tail<W, H>(from: 6, domain, chain, value),
+        5 => chain_tail<W, H>(from: 5, domain, chain, value),
+        4 => chain_tail<W, H>(from: 4, domain, chain, value),
+        3 => chain_tail<W, H>(from: 3, domain, chain, value),
+        2 => chain_tail<W, H>(from: 2, domain, chain, value),
+        1 => chain_tail<W, H>(from: 1, domain, chain, value),
+        0 => chain_tail<W, H>(from: 0, domain, chain, value),
         _ => value,
     }
 }
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn chain_w4<const N: usize, H: ChainStep<N>>(
+fn chain_w4<W: WotsParams, H: ChainStep<W::N>>(
     domain: H,
     chain: usize,
     digit: usize,
-    value: Digest<N>,
-) -> Digest<N>
+    value: Digest<W::N>,
+) -> Digest<W::N>
     uses (work: mut WorkBuf)
 {
-    var v = value
     if digit < 2 {
         if digit == 0 {
-            v = domain.step_hash(chain, from: 0, value: v)
-            v = domain.step_hash(chain, from: 1, value: v)
-            v = domain.step_hash(chain, from: 2, value: v)
+            chain_tail<W, H>(from: 0, domain, chain, value)
         } else {
-            v = domain.step_hash(chain, from: 1, value: v)
-            v = domain.step_hash(chain, from: 2, value: v)
+            chain_tail<W, H>(from: 1, domain, chain, value)
         }
     } else if digit == 2 {
-        v = domain.step_hash(chain, from: 2, value: v)
+        chain_tail<W, H>(from: 2, domain, chain, value)
+    } else {
+        value
     }
-    v
 }
 
 #[arithmetic(unchecked)]
@@ -643,22 +655,15 @@ fn complete_chain<W: WotsParams, H: ChainStep<W::N>>(
     var v = value
     if W::MAX_DIGIT == 15 {
         domain.prepare_chain(chain)
-        v = chain_w16<W::N, H>(domain, chain, digit, value: v)
+        v = chain_w16<W, H>(domain, chain, digit, value: v)
     } else if W::MAX_DIGIT == 3 {
         if digit < 3 {
             domain.prepare_chain(chain)
-            v = chain_w4<W::N, H>(domain, chain, digit, value: v)
+            v = chain_w4<W, H>(domain, chain, digit, value: v)
         }
     } else if digit < W::MAX_DIGIT {
         domain.prepare_chain(chain)
-        var from = digit
-        loop {
-            v = domain.step_hash(chain, from, value: v)
-            from += 1
-            if from >= W::MAX_DIGIT {
-                break
-            }
-        }
+        v = chain_tail<W, H>(from: digit, domain, chain, value)
     }
     v
 }
@@ -687,15 +692,13 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
 #[arithmetic(unchecked)]
 #[inline(always)]
 fn stage_signature<W: WotsParams, C: ByteCursor>(
-    signature: mut C,
+    signature: C,
     endpoints_offset: usize,
 ) -> usize
     uses (compression: mut LeafBuf)
 {
     let start = endpoints_offset + W::SIG_STAGING_EXTRA
-    // Pad the last partial digest load in the scratch buffer's trailing word.
-    compression.write_word(offset: start + W::CHAINS_LEN, value: 0)
-    signature.copy_next(dest: compression.ptr_at(offset: start), len: W::CHAINS_LEN)
+    signature.stage_words(offset: start, len: W::CHAINS_LEN, slack: W::SIG_STAGING_EXTRA)
     start
 }
 
@@ -727,16 +730,14 @@ fn wots_leaf<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
     var sig = signature
     let staged_offset = if W::BULK_STAGE_SIG {
-        stage_signature<W, C>(signature: mut sig, endpoints_offset: COMPRESSION_OFFSET)
+        stage_signature<W, C>(signature, endpoints_offset: COMPRESSION_OFFSET)
     } else {
         0
     }
     #[unroll]
     for chain in 0..W::CHAINS {
         let digit: usize = if use_lanes {
-            let shift = ((W::N - 1 - chain / 2) * 8) as u256
-            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
-            ((word >> shift) & 0xff).downcast_truncate()
+            nibble_at<W>(hi, lo, chain)
         } else {
             let next: usize = (rem >> ((256 - W::DIGIT_BITS) as u256)).downcast_truncate()
             rem <<= W::DIGIT_BITS as u256
@@ -783,54 +784,18 @@ pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCu
                 value = domain.step_hash(chain, from, value)
             }
         }
-        let idx = if W::CHAINS <= 64 { chain & 63 } else { chain }
-        compression.write_word(offset: COMPRESSION_OFFSET + idx * W::N, value: value.raw)
+        compression.write_word(offset: COMPRESSION_OFFSET + chain * W::N, value: value.raw)
     }
     let leaf = Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN))
     signature.advance(len: W::CHAINS_LEN)
     Option::Some(leaf)
 }
 
-/// Fold a path within a single tree. Callers must supply leaf_index < 2^HEIGHT.
+/// Fold a path within a single tree. Callers must supply leaf_index < 2^height.
 /// FORS uses a global index spanning several trees and cannot use this shortcut.
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn merkle_fold_bounded_const<const N: usize, const HEIGHT: usize, H: NodeStep<N>, C: ByteCursor>(
-    domain: H,
-    leaf: Digest<N>,
-    leaf_index: u64,
-    signature: mut C,
-) -> Digest<N>
-    uses (work: mut WorkBuf)
-{
-    if HEIGHT == 0 {
-        return leaf
-    }
-    var index = leaf_index
-    #[unroll]
-    for level in 1..(HEIGHT + 1) {
-        let direction = if level == HEIGHT { index } else { index & 1 }
-        let right_bit: usize = direction.downcast_truncate()
-        let node_off = H::PREFIX + right_bit * N
-        let node_raw = if level == 1 {
-            leaf.raw
-        } else {
-            work.keccak(len: H::NODE_INPUT_LEN)
-        }
-        work.write_word(offset: node_off, value: node_raw)
-        signature.copy_next(
-            dest: work.ptr_at(offset: (H::PREFIX + H::PREFIX + N) - node_off),
-            len: N,
-        )
-        index = if level == HEIGHT { 0 } else { index >> 1 }
-        domain.write_node_adrs(height: level, index)
-    }
-    Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
-}
-
-#[arithmetic(unchecked)]
-#[inline(always)]
-pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
+pub(ingot) fn merkle_fold_bounded<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     domain: H,
     leaf: Digest<N>,
     leaf_index: u64,
@@ -841,13 +806,46 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
 {
     var node = leaf
     var index = leaf_index
-    #[unroll(never)]
+    #[unroll]
     for level in 1..(height + 1) {
-        let right_bit: usize = (index & 1).downcast_truncate()
-        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: mut signature, right_bit)
-        index >>= 1
+        let direction = if level == height { index } else { index & 1 }
+        write_ordered_pair<N, C>(
+            offset: H::PREFIX, node, sibling: mut signature, right_bit: direction.downcast_truncate(),
+        )
+        index = if level == height { 0 } else { index >> 1 }
         domain.write_node_adrs(height: level, index)
         node = Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
+    }
+    node
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor, const PAIR_LEVELS: bool>(
+    domain: H,
+    leaf: Digest<N>,
+    leaf_index: u64,
+    height: usize,
+    signature: mut C,
+) -> Digest<N>
+    uses (work: mut WorkBuf)
+{
+    var node = leaf
+    var index = leaf_index
+    // Pair levels only for fixed, even heights. Dynamic paths keep the
+    // original one-step loop, and odd heights still consume every sibling.
+    let stride = if PAIR_LEVELS && height % 2 == 0 { 2 } else { 1 }
+    #[unroll(never)]
+    for group in 0..(height / stride) {
+        #[unroll]
+        for step in 0..stride {
+            let level = group * stride + step + 1
+            let right_bit: usize = (index & 1).downcast_truncate()
+            write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: mut signature, right_bit)
+            index >>= 1
+            domain.write_node_adrs(height: level, index)
+            node = Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
+        }
     }
     node
 }
