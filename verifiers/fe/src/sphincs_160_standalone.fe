@@ -50,13 +50,7 @@ pub contract LeanSphincs160Standalone {
             let signature = signature.view()
             require_canonical_call(key, message, signature)
 
-            // Each hash reads only its initialized prefix. Full-word stores
-            // may extend into the 32 bytes of slack after the last field.
-            var work = unsafe { Work::uninit() }
-            var roots = unsafe { Roots::uninit() }
-            with (Work = mut work, Roots = mut roots) {
-                verify(key: key.cursor(), message: message.cursor(), signature: signature.cursor())
-            }
+            verify(key: key.cursor(), message: message.cursor(), signature: signature.cursor())
         }
     }
 }
@@ -104,35 +98,41 @@ const FORS_TREE: u256 = 3
 const FORS_ROOTS: u256 = 4
 const ENCODING: u256 = 7
 
-#[inline(always)]
-fn verify(key: Input, message: Input, signature: Input) -> bool
-    uses (work: mut Work, roots: mut Roots)
-{
+/// The receiver has checked the canonical layout and exact lengths of all three inputs.
+fn verify(key: Input, message: Input, signature: Input) -> bool {
     var pk = key
     let seed = pk.take<N>()
     let root = pk.take<N>()
     var sig = signature
-    let digest = hash_message(randomizer: sig.take<N>(), seed, root, message)
+
+    // Each hash reads only its initialized prefix. Full-word stores
+    // may extend into the 32 bytes of slack after the last field.
+    var work = unsafe { Work::uninit() }
+    let digest = with (Work = mut work) {
+        hash_message(randomizer: sig.take<N>(), seed, root, message)
+    }
 
     // Both buffers retain the seed prefix throughout verification.
+    var roots = unsafe { Roots::uninit() }
     work.write_prefix(offset: 0, value: seed)
     roots.write_prefix(offset: 0, value: seed)
+    with (Work = mut work, Roots = mut roots) {
+        var at = Position::bottom(digest)
+        var current = fors_pk_from_sig(at, seed, digest, sig: mut sig)
 
-    var at = Position::bottom(digest)
-    var current = fors_pk_from_sig(at, seed, digest, sig: mut sig)
-
-    // Each layer signs the previous root, then authenticates its WOTS key.
-    #[unroll]
-    for layer in 0..LAYERS {
-        if layer > 0 { at = at.parent() }
-        let Option::Some(leaf) = wots_pk_from_sig(at, current, proof: sig) else { return false }
-        // The helper reads ahead on a copy, leaving the path for climb.
-        sig.skip(WOTS_LEN)
-        current = climb(
-            address: at.node_base(TREE, seed), leaf, index: at.leaf, path: mut sig, height: HEIGHTS[layer],
-        )
+        // Each layer signs the previous root, then authenticates its WOTS key.
+        #[unroll]
+        for layer in 0..LAYERS {
+            if layer > 0 { at = at.parent() }
+            let Option::Some(leaf) = wots_pk_from_sig(at, current, proof: sig) else { return false }
+            // The helper reads ahead on a copy, leaving the path for climb.
+            sig.skip(WOTS_LEN)
+            current = climb(
+                address: at.node_base(TREE, seed), leaf, index: at.leaf, path: mut sig, height: HEIGHTS[layer],
+            )
+        }
+        current == root
     }
-    current == root
 }
 
 fn hash_message(randomizer: Hash, seed: Hash, root: Hash, message: Input) -> u256
@@ -150,7 +150,6 @@ fn hash_message(randomizer: Hash, seed: Hash, root: Hash, message: Input) -> u25
 }
 
 /// FORS uses a global index. Shifting off the path leaves the opening number.
-#[inline(always)]
 fn climb(address: u256, leaf: Hash, index: usize, path: mut Input, height: usize) -> Hash
     uses (work: mut Work)
 {
