@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::{Digits, Position}
+use super::{CHAIN, Digits, FRAME, Hash, Position, TREE, fors_index}
 
 #[test]
 fn sphincs_160_standalone_digits() {
@@ -16,9 +16,33 @@ fn sphincs_160_standalone_digits() {
 
 #[test]
 fn sphincs_160_standalone_positions() {
-    let bottom = Position::new((0xabcde << 10) | (17 << 5) | 3, layer: 0)
-    let middle = Position::new(bottom.tree, layer: 1)
-    let top = Position::new(middle.tree, layer: 2)
-    core::assert(bottom.leaf == 3 && middle.leaf == 17)
+    // Set the remaining digest bits, including padding around each field.
+    let tree: u256 = (0xabcde << 5) | 17
+    let padding: u256 = !((0x1ffffff << 48) | (31 << 40))
+    let bottom = Position::bottom(padding | (tree << 48) | (3 << 40))
+    let middle = bottom.parent()
+    let top = middle.parent()
+    core::assert(bottom.layer == 0 && middle.layer == 1 && top.layer == 2)
+    core::assert(bottom.tree == ((0xabcde << 5) | 17) && bottom.leaf == 3)
+    core::assert(middle.tree == 0xabcde && middle.leaf == 17)
     core::assert(top.leaf == 0xabcde && top.tree == 0)
+}
+
+#[test]
+fn sphincs_160_standalone_message_frame_and_fors_indices() {
+    core::assert(FRAME.word(0) == (0x00126c65616e535048494e43533a3136302d7631 << 96))
+    // The final FORS index ends partway through a byte with nonzero padding.
+    let digest: u256 = 0xaa80000000000000000000000000000000000000557fff579bd2edffffffffff
+    core::assert(fors_index(digest, 0) == 0x2aa)
+    core::assert(fors_index(digest, 16) == 0x4155)
+}
+
+#[test]
+fn sphincs_160_standalone_tree_addresses_ignore_the_keypair() {
+    let left = Position { layer: 1, tree: 7, leaf: 2 }
+    let right = Position { layer: 1, tree: 7, leaf: 3 }
+    let seed = Hash::from_word(!(0 as u256))
+    core::assert(left.address(CHAIN) != right.address(CHAIN))
+    core::assert(left.node_base(TREE, seed) == right.node_base(TREE, seed))
+    core::assert((left.node_base(TREE, seed) & 0xffffffffffffffff) == 0)
 }

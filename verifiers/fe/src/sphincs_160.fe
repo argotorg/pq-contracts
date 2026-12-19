@@ -4,9 +4,7 @@
 use core::{AsBytes, MemSpan, PackedBytes, WordPrefix}
 use core::abi::{ByteSource, BytesView, read_packed}
 use std::abi::CalldataBytesView
-use std::evm::{CallData, revert_empty}
-use ingot::contracts::BYTES_HEAD_END
-use ingot::inputs::canonical_end
+use ingot::inputs::require_canonical_call
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
 use ingot::primitives::{Preimage, WorkBuf, WotsParams, WotsSpec, read_key_pair}
 
@@ -81,10 +79,7 @@ pub(ingot) fn verify_canonical(
     let msg_view = message.view()
     let sig_view = signature.view()
 
-    let key_end = canonical_end(key_view, BYTES_HEAD_END)
-    let message_end = canonical_end(msg_view, key_end)
-    let signature_end = canonical_end(sig_view, message_end)
-    if signature_end != CallData::new().len() { revert_empty() }
+    require_canonical_call(key_view, msg_view, sig_view)
 
     lean_sphincs::verify_unrolled<Parameters>(
         public_key: read_key_pair<20>(key_view.input(), key_view.start()),

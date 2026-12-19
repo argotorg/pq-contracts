@@ -4,6 +4,7 @@
 use core::WordPrefix
 use core::abi::{ByteSource, BytesView, Cursor}
 use std::evm::{CallData, revert_empty}
+use ingot::contracts::BYTES_HEAD_END
 use ingot::primitives::{ByteCursor, LeafBuf, SignatureInput}
 
 impl SignatureInput for BytesView<CallData> {
@@ -55,9 +56,22 @@ impl ByteCursor for Cursor<CallData> {
     }
 }
 
+/// Check the layout after each verifier has applied its own length policy.
+/// Contiguous, zero-padded tails must consume the entire call.
+#[inline(always)]
+pub(ingot) fn require_canonical_call(
+    _ key: BytesView<CallData>,
+    _ message: BytesView<CallData>,
+    _ signature: BytesView<CallData>,
+) {
+    let key_end = canonical_end(key, BYTES_HEAD_END)
+    let message_end = canonical_end(message, key_end)
+    if canonical_end(signature, message_end) != CallData::new().len() { revert_empty() }
+}
+
 /// Require the next ABI tail at `offset` and return its padded end.
 #[inline(always)]
-pub(ingot) fn canonical_end(_ view: BytesView<CallData>, _ offset: u256) -> u256 {
+fn canonical_end(_ view: BytesView<CallData>, _ offset: u256) -> u256 {
     if view.start() != offset + 32 || !view.padding_is_zero() {
         revert_empty()
     }
