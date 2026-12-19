@@ -168,6 +168,8 @@ pub msg VerifyBytes {
     Verify { key: Bytes, message: Bytes, signature: Bytes } -> bool,
 }
 
+pub(ingot) const BYTES_HEAD_END: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify::HEAD_SIZE
+
 pub contract LeanXmssBytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
@@ -204,10 +206,9 @@ pub contract LeanSphincsV1BytesVerifier {
     }
 }
 
-// Both profiles have two preceding tails of 33..64 bytes, each
-// encoded as a length word followed by two padded words.
-const BYTES_SIGNATURE_START: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify::HEAD_SIZE
-    + 2 * (32 + 64) + 32
+// The 144-bit fast path follows two 36-byte tails, each encoded as a
+// length word followed by two padded words.
+const BYTES_SIGNATURE_START: u256 = BYTES_HEAD_END + 2 * (32 + 64) + 32
 
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
@@ -225,12 +226,7 @@ pub contract LeanSphincsV2BytesVerifier {
 pub contract LeanSphincs160BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            verify_sphincs<sphincs_160::Parameters, CalldataBytes, CalldataBytes>(
-                public_key: calldata(key),
-                message: calldata(message),
-                signature: calldata(signature),
-                expected_start: BYTES_SIGNATURE_START,
-            )
+            sphincs_160::verify_canonical(key, message, signature)
         }
     }
 }
