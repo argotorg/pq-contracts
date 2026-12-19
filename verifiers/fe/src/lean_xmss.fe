@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! leanXMSS verification (LeanXmss.lean, Verification and Codeword).
 
-use core::{Copy, MemSpan, Option}
+use core::{Copy, MemSpan, Option, PackedBytes, ScratchBuffer, WordPrefix}
+use core::abi::{ByteInput, BytesView, read_packed}
 use core::num::swap_bytes
 use ingot::primitives::{
     ByteCursor,
-    ByteSlice,
     ChainStep,
-    Digest,
     LeafBuf,
     MerklePath,
     NodeStep,
     Preimage,
-    Scratch,
     SignatureInput,
     WorkBuf,
     WotsParams,
     WotsSpec,
     merkle_fold_unrolled,
     permutations,
-    read_slice_digest,
+    read_key_pair,
     wots_complete,
 }
 
@@ -110,18 +108,18 @@ impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
         self,
         chain: usize,
         from: usize,
-        value: Digest<X::Wots::N>,
-    ) -> Digest<X::Wots::N>
+        value: WordPrefix<X::Wots::N>,
+    ) -> WordPrefix<X::Wots::N>
         uses (work: mut WorkBuf)
     {
         // Spec §A.4: work[N..PREFIX_LEN] is pre-seeded with LE32(e) || 0^3 || CHAIN || 0^8.
         // Byte N + 7 holds tag | (from << 5); all other address bytes stay intact.
         let step_byte: u8 = CHAIN | (from << 5).downcast_truncate()
         work.write_byte(offset: X::Wots::N + 7, value: step_byte)
-        work.write_word(offset: X::PREFIX_LEN, value: value.raw)
+        work.write_word(offset: X::PREFIX_LEN, value: value.word_unmasked())
         // Spec §A.4: LE128(chain), with chain < 256.
         work.write_word(offset: X::PREFIX_LEN + X::Wots::N, value: (chain as u256) << 248)
-        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::STEP_INPUT_LEN))
+        WordPrefix<X::Wots::N>::from_word(work.keccak(len: X::STEP_INPUT_LEN))
     }
 }
 
@@ -145,9 +143,9 @@ impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
     }
 }
 
-pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: SignatureInput>(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_with<X: XmssParams, S: SignatureInput>(
+    public_key: (WordPrefix<X::Wots::N>, WordPrefix<X::Wots::N>),
+    message: PackedBytes<X::MESSAGE_LEN>,
     signature: S,
 ) -> bool
     where valid_xmss(
@@ -161,32 +159,28 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
         expected_permutations: X::EXPECTED_PERMUTATIONS,
     )
 {
-    if public_key.len() != X::PUBLIC_KEY_LEN
-        || message.len() != X::MESSAGE_LEN
-        || signature.len() != X::SIGNATURE_LEN
-    {
+    if signature.len() != X::SIGNATURE_LEN {
         return false
     }
 
     var cursor = signature.cursor()
-    let root = read_slice_digest<X::Wots::N>(bytes: public_key, offset: 0)
-    let seed = read_slice_digest<X::Wots::N>(bytes: public_key, offset: X::Wots::N)
+    let (root, seed) = public_key
     let raw_index = cursor.take_be_u32()
     let leaf_index_le = (raw_index as u256) << 224
     let leaf_index = swap_bytes(raw_index) as u64
 
-    var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
+    var work = unsafe { ScratchBuffer<X::MESSAGE_INPUT_LEN>::uninit() }
     let digest = with (WorkBuf = mut work) {
         var input = Preimage::new()
         input.push_digest(seed)
         input.push_word(leaf_index_le | MSG_TAG, len: X::ADDRESS_LEN)
-        input.push_message(message, len: X::MESSAGE_LEN)
+        input.push_packed(message)
         input.push_from(mut cursor, len: X::Wots::N)
-        Digest<X::Wots::N>::from_raw(raw: input.hash())
+        WordPrefix<X::Wots::N>::from_word(input.hash())
     }
 
-    var compression = Scratch<X::LEAF_INPUT_LEN>::new()
-    compression.write_digest(offset: 0, value: seed)
+    var compression = unsafe { ScratchBuffer<X::LEAF_INPUT_LEN>::uninit() }
+    compression.write_prefix(offset: 0, value: seed)
     compression.write_word(offset: X::Wots::N, value: leaf_index_le | LEAF_TAG)
 
     // Pre-seed the invariant WOTS chain address prefix once in work.
@@ -209,14 +203,42 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
     } == root
 }
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_parts<S: SignatureInput>(
+    public_key: (WordPrefix<16>, WordPrefix<16>),
+    message: PackedBytes<32>,
     signature: S,
 ) -> bool {
     verify_with<Parameters>(public_key, message, signature)
 }
 
+pub(ingot) fn verify_bytes<B: ByteInput + Copy, S: SignatureInput>(
+    public_key: BytesView<B>,
+    message: BytesView<B>,
+    signature: S,
+) -> bool {
+    if public_key.len() != PUBLIC_KEY_LEN
+        || message.len() != MESSAGE_LEN
+        || signature.len() != SIGNATURE_LEN
+    {
+        return false
+    }
+    verify_with<Parameters>(
+        public_key: read_key_pair<16>(public_key.input(), public_key.start()),
+        message: read_packed<32>(message.input(), message.start()),
+        signature,
+    )
+}
+
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
-    verify_slices(public_key, message, signature)
+    if public_key.len() != PUBLIC_KEY_LEN
+        || message.len() != MESSAGE_LEN
+        || signature.len() != SIGNATURE_LEN
+    {
+        return false
+    }
+    verify_with<Parameters>(
+        public_key: read_key_pair<16>(public_key, 0),
+        message: read_packed<32>(message, 0),
+        signature,
+    )
 }

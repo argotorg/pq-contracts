@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Standalone leanSPHINCS-160 verifier for the canonical Geas calldata layout.
 
-use core::{Copy, Option}
+use core::{Copy, Option, ScratchBuffer, WordPrefix}
+use core::ptr
+use std::evm::crypto::keccak256
 use std::evm::{CallData, revert_empty}
 use ingot::contracts::{BYTES_HEAD_END, VerifyBytes}
-use ingot::inputs::ExactBytes
-use ingot::primitives::{Digest, Scratch}
+use ingot::inputs::canonical_end
 
 const N: usize = 20
 const FORS_TREES: usize = 17
@@ -24,28 +25,29 @@ const CONTEXT: String<18> = "leanSPHINCS:160-v1"
 const FRAME: u256 = ((18 << 144) | (CONTEXT as u256)) << 96
 
 // Only the high 20 bytes of a hash participate in hashing and equality.
-type Hash = Digest<N>
-type Work = Scratch<120>
-type Roots = Scratch<{ PREFIX + CHAINS * N }>
+type Hash = WordPrefix<N>
+type Work = ScratchBuffer<120>
+type Roots = ScratchBuffer<{ PREFIX + CHAINS * N }>
 
 pub contract LeanSphincs160Standalone {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            let Option::Some(key) = ExactBytes<40>::try_from(key) else { revert_empty() }
-            let Option::Some(message) = ExactBytes<40>::try_from(message) else { revert_empty() }
-            let Option::Some(signature) = ExactBytes<SIG_LEN>::try_from(signature) else { revert_empty() }
+            if key.len() != 2 * N || message.len() != 2 * N || signature.len() != SIG_LEN {
+                revert_empty()
+            }
+            let next = canonical_end(key.view(), BYTES_HEAD_END)
+            let next = canonical_end(message.view(), next)
+            if canonical_end(signature.view(), next) != CallData::new().len() { revert_empty() }
 
-            let next = key.canonical_end(BYTES_HEAD_END)
-            let next = message.canonical_end(next)
-            if signature.canonical_end(next) != CallData::new().len() { revert_empty() }
-
-            var work = Work::new()
-            var roots = Roots::new()
+            // Each hash reads only its initialized prefix. Full-word stores
+            // may extend into the 32 bytes of slack after the last field.
+            var work = unsafe { Work::uninit() }
+            var roots = unsafe { Roots::uninit() }
             with (Work = mut work, Roots = mut roots) {
                 verify(
-                    key: View { start: key.as_calldata().start },
-                    message: View { start: message.as_calldata().start },
-                    sig: View { start: signature.as_calldata().start },
+                    key: View { start: key.start() },
+                    message: View { start: message.start() },
+                    sig: View { start: signature.start() },
                 )
             }
         }
@@ -61,7 +63,7 @@ impl View {
     fn at(self, _ offset: usize) -> Self { Self { start: self.start + offset as u256 } }
 
     fn word(self) -> u256 { CallData::new().word_at(self.start) }
-    fn hash(self) -> Hash { Hash::from_raw(raw: self.word()) }
+    fn hash(self) -> Hash { Hash::from_word(self.word()) }
 }
 
 struct Position {
@@ -88,7 +90,7 @@ impl Position {
     // One word ending at the children covers the final 10 seed bytes and
     // the 22-byte address. The low 8 bytes hold the height and index.
     fn node_base(self, _ tag: u256, _ seed: Hash) -> u256 {
-        ((seed.raw >> 96) << 176) | (self.address(tag) >> 80)
+        ((seed.word_unmasked() >> 96) << 176) | (self.address(tag) >> 80)
     }
 }
 
@@ -113,8 +115,8 @@ fn verify(key: View, message: View, sig: View) -> bool
     var index: usize = ((tree << 5) | leaf).downcast_truncate()
 
     // Both hash buffers keep the seed prefix for the rest of verification.
-    work.write_digest(offset: 0, value: seed)
-    roots.write_digest(offset: 0, value: seed)
+    work.write_prefix(offset: 0, value: seed)
+    roots.write_prefix(offset: 0, value: seed)
     var current = fors_pk_from_sig(at: Position::new(index, layer: 0), seed, digest, openings: sig.at(N))
 
     // Each layer signs the previous root, then authenticates its WOTS key.
@@ -136,13 +138,13 @@ fn verify(key: View, message: View, sig: View) -> bool
 fn hash_message(randomizer: Hash, seed: Hash, root: Hash, message: View) -> u256
     uses (work: mut Work)
 {
-    work.write_digest(offset: 0, value: randomizer)
-    work.write_digest(offset: N, value: seed)
-    work.write_digest(offset: 2 * N, value: root)
+    work.write_prefix(offset: 0, value: randomizer)
+    work.write_prefix(offset: N, value: seed)
+    work.write_prefix(offset: 2 * N, value: root)
     work.write_word(offset: 3 * N, value: FRAME)
     work.write_word(offset: 4 * N, value: message.word())
     work.write_word(offset: 4 * N + 32, value: message.at(32).word())
-    work.keccak(len: 120)
+    keccak256(work.head(120))
 }
 
 /// FORS uses a global index. Shifting off the path leaves the opening number.
@@ -157,11 +159,11 @@ fn climb(address: u256, leaf: Hash, index: usize, path: View, height: usize) -> 
     for level in 1..(height + 1) {
         // Copy the sibling last. The full-word node store can overlap it.
         let node_offset = PREFIX + (path_index & 1) * N
-        work.write_digest(offset: node_offset, value: node)
+        work.write_prefix(offset: node_offset, value: node)
         let sibling_offset = 2 * PREFIX + N - node_offset
         unsafe {
             CallData::new().copy_to_memory_unchecked(
-                dest: work.ptr_at(offset: sibling_offset),
+                dest: ptr::offset_bytes(work.ptr(), sibling_offset),
                 src_offset: path.at((level - 1) * N).start,
                 len: N as u256,
             )
@@ -169,7 +171,7 @@ fn climb(address: u256, leaf: Hash, index: usize, path: View, height: usize) -> 
         path_index >>= 1
         let parent = address | ((level as u256) << 32) | (path_index as u256)
         work.write_word(offset: PREFIX - 32, value: parent)
-        node = work.digest(len: PREFIX + 2 * N)
+        node = Hash::from_word(keccak256(work.head(PREFIX + 2 * N)))
     }
     node
 }
@@ -188,12 +190,12 @@ fn fors_pk_from_sig(at: Position, seed: Hash, digest: u256, openings: View) -> H
         let local: usize = ((digest >> (shift as u256)) & 0x3ff).downcast_truncate()
         let index = (tree << FORS_HEIGHT) | local
         work.write_word(offset: PREFIX - 32, value: address | (index as u256))
-        work.write_digest(offset: PREFIX, value: opening.hash())
-        let leaf = work.digest<N>(len: PREFIX + N)
+        work.write_prefix(offset: PREFIX, value: opening.hash())
+        let leaf = Hash::from_word(keccak256(work.head(PREFIX + N)))
         let root = climb(address, leaf, index, path: opening.at(N), height: FORS_HEIGHT)
-        roots.write_digest(offset: PREFIX + tree * N, value: root)
+        roots.write_prefix(offset: PREFIX + tree * N, value: root)
     }
-    roots.digest(len: PREFIX + FORS_TREES * N)
+    Hash::from_word(keccak256(roots.head(PREFIX + FORS_TREES * N)))
 }
 
 // Stage chain inputs 12 bytes ahead of the output slots in the same buffer.
@@ -205,9 +207,9 @@ fn wots_pk_from_sig(at: Position, current: Hash, proof: View) -> Option<Hash>
     uses (work: mut Work, roots: mut Roots)
 {
     work.write_word(offset: N, value: at.address(ENCODING))
-    work.write_digest(offset: PREFIX, value: current)
+    work.write_prefix(offset: PREFIX, value: current)
     work.write_word(offset: PREFIX + N, value: proof.word())
-    let hash = work.keccak(len: PREFIX + N + COUNTER_LEN)
+    let hash = keccak256(work.head(PREFIX + N + COUNTER_LEN))
     let Option::Some(digits) = Digits::decode(hash) else { return Option::None }
 
     roots.write_word(offset: N, value: at.address(WOTS_PK))
@@ -217,7 +219,7 @@ fn wots_pk_from_sig(at: Position, current: Hash, proof: View) -> Option<Hash>
     // Include 12 bytes from the auth path to initialize the final word read.
     unsafe {
         CallData::new().copy_to_memory_unchecked(
-            dest: roots.ptr_at(offset: CHAIN_INPUT),
+            dest: ptr::offset_bytes(roots.ptr(), CHAIN_INPUT),
             src_offset: proof.at(COUNTER_LEN).start,
             len: (CHAINS * N + (32 - N)) as u256,
         )
@@ -225,12 +227,12 @@ fn wots_pk_from_sig(at: Position, current: Hash, proof: View) -> Option<Hash>
 
     #[unroll]
     for i in 0..CHAINS {
-        let value = Hash::from_raw(raw: roots.read_word(offset: CHAIN_INPUT + i * N))
+        let value = Hash::from_word(roots.read_word(CHAIN_INPUT + i * N))
         work.write_byte(offset: PREFIX - 5, value: i.downcast_truncate())
         let end = chain(value, start: digits.at(i))
-        roots.write_digest(offset: PREFIX + i * N, value: end)
+        roots.write_prefix(offset: PREFIX + i * N, value: end)
     }
-    Option::Some(roots.digest(len: PREFIX + CHAINS * N))
+    Option::Some(Hash::from_word(keccak256(roots.head(PREFIX + CHAINS * N))))
 }
 
 /// The forty base-16 digits, one high and one low nibble per digest byte.
@@ -272,8 +274,8 @@ fn chain_tail(_ initial: Hash, _ start: usize) -> Hash
     #[unroll]
     for step in start..15 {
         work.write_byte(offset: PREFIX - 1, value: step.downcast_truncate())
-        work.write_digest(offset: PREFIX, value)
-        value = work.digest(len: PREFIX + N)
+        work.write_prefix(offset: PREFIX, value)
+        value = Hash::from_word(keccak256(work.head(PREFIX + N)))
     }
     value
 }

@@ -6,6 +6,7 @@ Every implementation passes the reference vectors and mutation sets, including t
 
 Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The upstream reference uses its fixed-width key and message ABI; the variable-length verifiers also check short keys and messages, and the two protocol verifiers check their respective 5,746-byte and 6,876-byte frames.
 
+The Fe verifier sources use the core byte, cursor and scratch-buffer helpers from [Fe #2188](https://github.com/argotorg/fe/pull/2188).
 The Fe build requires `ref` bindings in `recv` and `CalldataBytesView.start()` from [Fe #2174](https://github.com/argotorg/fe/pull/2174). The ABI messages use ordinary `Bytes` fields. Receivers borrow their payloads directly from calldata.
 
 The Fe `LeanSphincs160BytesVerifier` follows the [Geas ABI at 5e06f77](https://github.com/ethereum/lean-sphincs/blob/5e06f7733a30297d91e93a66f4e3086dc6cde1e3/evm/README.md#abi-and-staticcall-usage). Use `abi.encodeCall` for `verify(bytes,bytes,bytes)`. For 40-byte keys, 40-byte messages and 6,772-byte signatures it requires exactly 7,108 bytes, offsets `(0x60, 0xc0, 0x120)` and zero padding. Any other layout with those lengths reverts. Malformed ABI data also reverts. Decodable arguments of the wrong lengths and invalid signatures return `false`. This rule applies only to this contract. The fixed ABI, raw protocol and 144-bit verifiers keep their own input formats.

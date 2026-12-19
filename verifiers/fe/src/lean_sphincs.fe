@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Generic leanSPHINCS verifier parameterized by `SphincsParams`.
 
-use core::{Copy, MemSpan, Option}
+use core::{Copy, MemSpan, Option, PackedBytes, ScratchBuffer, WordPrefix}
+use core::abi::{ByteInput, BytesView, read_packed}
+use core::num::{div_ceil, max}
 use ingot::primitives::{
     ByteCursor,
-    ByteSlice,
     ChainStep,
-    Digest,
     LeafBuf,
     MerklePath,
     NodeStep,
-    Scratch,
     SignatureInput,
     WorkBuf,
     WotsParams,
     merkle_fold,
     merkle_fold_unrolled,
     permutations,
-    read_slice_digest,
+    read_key_pair,
     wots_complete,
     wots_complete_compact,
 }
@@ -44,15 +43,12 @@ const FORS_TREE: u32 = 3
 const FORS_ROOTS: u32 = 4
 const WOTS_ENC: u32 = 7
 
-const fn byte_count(bits: usize) -> usize { (bits + 7) / 8 }
-const fn max(a: usize, b: usize) -> usize { if a > b { a } else { b } }
-
 /// Check the wire layout, index widths and hash budget at compile time.
 pub(ingot) const fn valid_sphincs<S: SphincsParams>() -> bool {
     let heights = S::LAYER_HEIGHTS
-    let fors_bytes = byte_count(bits: S::FORS_TREES * S::FORS_HEIGHT)
-    let tree_bytes = byte_count(bits: heights[1] + heights[2])
-    let leaf_bytes = byte_count(bits: heights[0])
+    let fors_bytes = div_ceil(S::FORS_TREES * S::FORS_HEIGHT, 8)
+    let tree_bytes = div_ceil(heights[1] + heights[2], 8)
+    let leaf_bytes = div_ceil(heights[0], 8)
     S::LAYERS == 3
         && S::Wots::N > 0 && S::Wots::N <= 32
         && S::ADDRESS_LEN >= 8 && S::ADDRESS_LEN <= 32
@@ -89,11 +85,11 @@ pub(ingot) trait SphincsParams {
     const HEIGHT: usize = Self::LAYER_HEIGHTS[0] + Self::LAYER_HEIGHTS[1] + Self::LAYER_HEIGHTS[2]
     const BOTTOM_HEIGHT: usize = Self::LAYER_HEIGHTS[0]
     const TREE_BITS: usize = Self::HEIGHT - Self::BOTTOM_HEIGHT
-    const FORS_DIGEST_BYTES: usize = byte_count(bits: Self::FORS_TREES * Self::FORS_HEIGHT)
-    const TREE_BYTES: usize = byte_count(bits: Self::TREE_BITS)
-    const LEAF_BYTES: usize = byte_count(bits: Self::BOTTOM_HEIGHT)
+    const FORS_DIGEST_BYTES: usize = div_ceil(Self::FORS_TREES * Self::FORS_HEIGHT, 8)
+    const TREE_BYTES: usize = div_ceil(Self::TREE_BITS, 8)
+    const LEAF_BYTES: usize = div_ceil(Self::BOTTOM_HEIGHT, 8)
     const DIGEST_BYTES: usize = Self::FORS_DIGEST_BYTES + Self::TREE_BYTES + Self::LEAF_BYTES
-    const DIGEST_CALLS: usize = (Self::DIGEST_BYTES + 31) / 32
+    const DIGEST_CALLS: usize = div_ceil(Self::DIGEST_BYTES, 32)
     const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
     const FORS_OPENING_LEN: usize = (Self::FORS_HEIGHT + 1) * Self::Wots::N
     const FORS_LEN: usize = Self::FORS_TREES * Self::FORS_OPENING_LEN
@@ -110,13 +106,13 @@ pub(ingot) trait SphincsParams {
     const WOTS_PK_INPUT: usize = Self::PREFIX + Self::Wots::CHAINS_LEN
     const FORS_ROOTS_INPUT: usize = Self::PREFIX + Self::FORS_TREES * Self::Wots::N
     const WORK_CAPACITY: usize = max(
-        a: Self::H_MSG_INPUT_LEN,
-        b: max(a: Self::TWO_NODE_INPUT, b: Self::ENCODING_INPUT),
+        Self::H_MSG_INPUT_LEN,
+        max(Self::TWO_NODE_INPUT, Self::ENCODING_INPUT),
     )
     const WOTS_SIG_SCRATCH: usize = Self::Wots::SIG_STAGING_EXTRA
     const COMPRESSION_CAPACITY: usize = max(
-        a: Self::WOTS_PK_INPUT + Self::WOTS_SIG_SCRATCH,
-        b: Self::FORS_ROOTS_INPUT,
+        Self::WOTS_PK_INPUT + Self::WOTS_SIG_SCRATCH,
+        Self::FORS_ROOTS_INPUT,
     )
 
     // Both FIPS 205 ADRS (32 B) and compressed ADRSc (22 B) place word2 and
@@ -160,11 +156,11 @@ pub(ingot) trait SphincsParams {
 
     /// Compute the message digest blocks in wire order, zero-filling the
     /// second block when `DIGEST_CALLS == 1`.
-    fn hash_msg<M: ByteSlice>(
-        randomizer: Digest<Self::Wots::N>,
-        seed: Digest<Self::Wots::N>,
-        root: Digest<Self::Wots::N>,
-        message: M,
+    fn hash_msg(
+        randomizer: WordPrefix<Self::Wots::N>,
+        seed: WordPrefix<Self::Wots::N>,
+        root: WordPrefix<Self::Wots::N>,
+        message: PackedBytes<Self::MESSAGE_LEN>,
     ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
 }
@@ -188,17 +184,17 @@ impl<S: SphincsParams> Copy for Domain<S> {}
 /// that share a word with the Merkle address.
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn initialize_hashes<S: SphincsParams>(_ seed: Digest<S::Wots::N>) -> u256
+fn initialize_hashes<S: SphincsParams>(_ seed: WordPrefix<S::Wots::N>) -> u256
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    work.write_word(offset: 0, value: seed.raw)
-    compression.write_word(offset: 0, value: seed.raw)
+    work.write_word(offset: 0, value: seed.word_unmasked())
+    compression.write_word(offset: 0, value: seed.word_unmasked())
     if S::ADDRESS_LEN == 32 {
         0
     } else {
         let seed_shift: u256 = ((32 - S::Wots::N) * 8) as u256
         let tail_shift: u256 = (S::ADDRESS_LEN * 8) as u256
-        (seed.raw >> seed_shift) << tail_shift
+        (seed.word_unmasked() >> seed_shift) << tail_shift
     }
 }
 
@@ -213,10 +209,10 @@ impl<S: SphincsParams> Domain<S> {
     #[inline(always)]
     fn fold<const MODE: Mode, C: ByteCursor>(
         self,
-        leaf: Digest<S::Wots::N>,
+        leaf: WordPrefix<S::Wots::N>,
         path: MerklePath,
         signature: mut C,
-    ) -> Digest<S::Wots::N>
+    ) -> WordPrefix<S::Wots::N>
         uses (work: mut WorkBuf)
     {
         if let Mode::Unrolled = MODE {
@@ -325,10 +321,10 @@ impl<S: SphincsParams> Position<S> {
     #[inline(always)]
     fn climb<const MODE: Mode, C: ByteCursor>(
         self,
-        leaf: Digest<S::Wots::N>,
+        leaf: WordPrefix<S::Wots::N>,
         seed_tail: u256,
         signature: mut C,
-    ) -> Digest<S::Wots::N>
+    ) -> WordPrefix<S::Wots::N>
         uses (work: mut WorkBuf)
     {
         let height = S::LAYER_HEIGHTS[self.layer as usize]
@@ -353,14 +349,14 @@ impl<S: SphincsParams> ChainStep<S::Wots::N> for WotsDomain<S> {
         self,
         chain: usize,
         from: usize,
-        value: Digest<S::Wots::N>,
-    ) -> Digest<S::Wots::N>
+        value: WordPrefix<S::Wots::N>,
+    ) -> WordPrefix<S::Wots::N>
         uses (work: mut WorkBuf)
     {
         // `from < W::MAX_DIGIT < 256` sits in the low byte of word3 (`PREFIX - 1`).
         work.write_byte(offset: S::PREFIX - 1, value: from.downcast_truncate())
-        work.write_word(offset: S::PREFIX, value: value.raw)
-        Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
+        work.write_word(offset: S::PREFIX, value: value.word_unmasked())
+        WordPrefix<S::Wots::N>::from_word(work.keccak(len: S::ONE_NODE_INPUT))
     }
 }
 
@@ -386,13 +382,13 @@ fn fors_tree<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
     digest: MessageDigest<S>,
     opening: usize,
     signature: mut C,
-) -> Digest<S::Wots::N>
+) -> WordPrefix<S::Wots::N>
     uses (work: mut WorkBuf)
 {
     let path = digest.fors_path(opening)
     signature.write_next_word(offset: S::PREFIX, len: S::Wots::N)
     domain.write_node_adrs(height: 0, index: path.leaf_index())
-    let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
+    let leaf = WordPrefix<S::Wots::N>::from_word(work.keccak(len: S::ONE_NODE_INPUT))
     domain.fold<MODE>(leaf, path, signature: mut signature)
 }
 
@@ -403,7 +399,7 @@ fn recover_fors<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
     at: Position<S>,
     digest: MessageDigest<S>,
     signature: mut C,
-) -> Digest<S::Wots::N>
+) -> WordPrefix<S::Wots::N>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
     compression.write_word(offset: S::Wots::N, value: at.address(tag: FORS_ROOTS))
@@ -423,22 +419,22 @@ fn recover_fors<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
             comp.push_digest(root)
         }
     }
-    Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
+    WordPrefix<S::Wots::N>::from_word(compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
 
 /// Encode the current root with its counter and complete the WOTS chains.
 #[inline(always)]
 fn recover_wots<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
     at: Position<S>,
-    current: Digest<S::Wots::N>,
+    current: WordPrefix<S::Wots::N>,
     signature: mut C,
-) -> Option<Digest<S::Wots::N>>
+) -> Option<WordPrefix<S::Wots::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
     work.write_word(offset: S::Wots::N, value: at.address(tag: WOTS_ENC))
-    work.write_word(offset: S::PREFIX, value: current.raw)
+    work.write_word(offset: S::PREFIX, value: current.word_unmasked())
     signature.write_next_word(offset: S::ONE_NODE_INPUT, len: S::COUNTER_LEN)
-    let digest = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ENCODING_INPUT))
+    let digest = WordPrefix<S::Wots::N>::from_word(work.keccak(len: S::ENCODING_INPUT))
 
     // Stage WOTS_PK in compression and invariant WOTS_HASH prefix in work once.
     compression.write_word(offset: S::Wots::N, value: at.address(tag: WOTS_PK))
@@ -453,28 +449,20 @@ fn recover_wots<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn verify_slices<
-    S: SphincsParams,
-    K: ByteSlice,
-    M: ByteSlice,
-    I: SignatureInput,
->(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_parts<S: SphincsParams, I: SignatureInput>(
+    public_key: (WordPrefix<S::Wots::N>, WordPrefix<S::Wots::N>),
+    message: PackedBytes<S::MESSAGE_LEN>,
     signature: I,
     layout: Layout,
 ) -> bool
     where valid_sphincs<S>()
 {
-    if public_key.len() != S::PUBLIC_KEY_LEN
-        || message.len() != S::MESSAGE_LEN
-        || signature.len() != S::SIGNATURE_LEN
-    {
+    if signature.len() != S::SIGNATURE_LEN {
         return false
     }
 
-    var work = Scratch<S::WORK_CAPACITY>::new()
-    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    var work = unsafe { ScratchBuffer<S::WORK_CAPACITY>::uninit() }
+    var compression = unsafe { ScratchBuffer<S::COMPRESSION_CAPACITY>::uninit() }
     with (WorkBuf = mut work, LeafBuf = mut compression) {
         match layout {
             Layout::Memory => verify_with_bufs<S, Mode::Compact>(public_key, message, signature),
@@ -491,23 +479,40 @@ pub(ingot) fn verify_slices<
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn verify_with_bufs<
-    S: SphincsParams,
-    const MODE: Mode,
-    K: ByteSlice,
-    M: ByteSlice,
-    I: SignatureInput,
->(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_bytes<S: SphincsParams, B: ByteInput + Copy, I: SignatureInput>(
+    public_key: BytesView<B>,
+    message: BytesView<B>,
+    signature: I,
+    layout: Layout,
+) -> bool
+    where valid_sphincs<S>()
+{
+    if public_key.len() != S::PUBLIC_KEY_LEN
+        || message.len() != S::MESSAGE_LEN
+        || signature.len() != S::SIGNATURE_LEN
+    {
+        return false
+    }
+    verify_parts<S>(
+        public_key: read_key_pair<S::Wots::N>(public_key.input(), public_key.start()),
+        message: read_packed<S::MESSAGE_LEN>(message.input(), message.start()),
+        signature,
+        layout,
+    )
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn verify_with_bufs<S: SphincsParams, const MODE: Mode, I: SignatureInput>(
+    public_key: (WordPrefix<S::Wots::N>, WordPrefix<S::Wots::N>),
+    message: PackedBytes<S::MESSAGE_LEN>,
     signature: I,
 ) -> bool
     uses (work: mut WorkBuf, compression: mut LeafBuf)
     where valid_sphincs<S>()
 {
     var cursor = signature.cursor()
-    let seed = read_slice_digest<S::Wots::N>(bytes: public_key, offset: 0)
-    let root = read_slice_digest<S::Wots::N>(bytes: public_key, offset: S::Wots::N)
+    let (seed, root) = public_key
     let randomizer = cursor.take_digest<S::Wots::N>()
 
     let digest = S::hash_msg(randomizer, seed, root, message)
@@ -528,30 +533,33 @@ fn verify_with_bufs<
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn verify_unrolled<
-    S: SphincsParams,
-    K: ByteSlice,
-    M: ByteSlice,
-    I: SignatureInput,
->(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_unrolled<S: SphincsParams, I: SignatureInput>(
+    public_key: (WordPrefix<S::Wots::N>, WordPrefix<S::Wots::N>),
+    message: PackedBytes<S::MESSAGE_LEN>,
     signature: I,
 ) -> bool
     where valid_sphincs<S>()
 {
-    verify_slices<S>(public_key, message, signature, layout: Layout::Calldata { variable_start: false })
+    verify_parts<S>(public_key, message, signature, layout: Layout::Calldata { variable_start: false })
 }
 
 #[inline(never)]
-pub(ingot) fn verify_compact<S: SphincsParams, M: ByteSlice>(
+pub(ingot) fn verify_compact<S: SphincsParams>(
     public_key: MemSpan,
-    message: M,
+    message: PackedBytes<S::MESSAGE_LEN>,
     signature: MemSpan,
 ) -> bool
     where valid_sphincs<S>()
 {
-    verify_slices<S>(public_key, message, signature, layout: Layout::Memory)
+    if public_key.len() != S::PUBLIC_KEY_LEN {
+        return false
+    }
+    verify_parts<S>(
+        public_key: read_key_pair<S::Wots::N>(public_key, 0),
+        message,
+        signature,
+        layout: Layout::Memory,
+    )
 }
 
 pub(ingot) fn verify<S: SphincsParams>(
@@ -561,5 +569,8 @@ pub(ingot) fn verify<S: SphincsParams>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    verify_compact<S>(public_key, message, signature)
+    if message.len() != S::MESSAGE_LEN {
+        return false
+    }
+    verify_compact<S>(public_key, message: read_packed<S::MESSAGE_LEN>(message, 0), signature)
 }

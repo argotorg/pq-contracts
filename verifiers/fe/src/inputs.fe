@@ -1,86 +1,31 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared input adapters for the Solidity ABI and raw EIP-8141 entry points.
 
-use core::{Copy, Option}
-use core::abi::ByteSource
-use std::abi::CalldataBytesView
+use core::WordPrefix
+use core::abi::{ByteSource, BytesView, Cursor}
 use std::evm::{CallData, revert_empty}
-use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput}
+use ingot::primitives::{ByteCursor, LeafBuf, SignatureInput}
 
-/// A range in calldata. Construct only after checking its extent.
-pub(ingot) struct CalldataBytes {
-    pub(ingot) start: u256,
-    pub(ingot) len: usize,
-}
+impl SignatureInput for BytesView<CallData> {
+    type Cursor = Cursor<CallData>
 
-impl Copy for CalldataBytes {}
-
-impl ByteSlice for CalldataBytes {
     fn len(self) -> usize {
-        self.len
+        BytesView::len(self)
     }
 
-    #[arithmetic(unchecked)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        CallData::new().word_at(self.start + offset as u256)
-    }
-}
-
-/// A borrowed calldata payload whose length has already been checked.
-pub(ingot) struct ExactBytes<const N: usize> { start: u256 }
-
-impl<const N: usize> ExactBytes<N> {
-    pub(ingot) fn try_from(_ view: CalldataBytesView) -> Option<Self> {
-        if view.len() != N { return Option::None }
-        Option::Some(Self { start: view.start() })
-    }
-
-    pub(ingot) fn as_calldata(self) -> CalldataBytes {
-        CalldataBytes { start: self.start, len: N }
-    }
-
-    /// Require the next ABI tail at `offset` and return its padded end.
-    #[inline(always)]
-    pub(ingot) fn canonical_end(self, _ offset: u256) -> u256 {
-        let start = offset + 32  // skip the length word
-        if self.start != start { revert_empty() }
-
-        let end = start + (N as u256)
-        let used = N % 32
-        if used == 0 { return end }
-
-        // The load can extend into the next tail. Only the first 32 - used
-        // bytes belong to this field's padding.
-        if CallData::new().word_at(end) >> ((used * 8) as u256) != 0 {
-            revert_empty()
-        }
-        end + ((32 - used) as u256)
+    fn cursor(self) -> Cursor<CallData> {
+        BytesView::cursor(self)
     }
 }
 
-/// Only the current offset needs to stay live after length validation.
-pub(ingot) struct CalldataCursor {
-    offset: u256,
-}
-
-impl Copy for CalldataCursor {}
-
-impl SignatureInput for CalldataBytes {
-    type Cursor = CalldataCursor
-
-    fn cursor(self) -> CalldataCursor {
-        CalldataCursor { offset: self.start }
-    }
-}
-
-impl ByteCursor for CalldataCursor {
+impl ByteCursor for Cursor<CallData> {
     #[arithmetic(unchecked)]
     fn advance(mut self, len: usize) {
-        self.offset += len as u256
+        self.skip(len)
     }
 
     fn peek_word(self) -> u256 {
-        CallData::new().word_at(self.offset)
+        self.peek()
     }
 
     // CALLDATACOPY can fill the unused tail of the last word in the
@@ -92,39 +37,33 @@ impl ByteCursor for CalldataCursor {
     {
         let dest = compression.ptr_at(offset)
         unsafe {
-            CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: (len + slack) as u256)
+            self.input.copy_to_memory_unchecked(dest, src_offset: self.pos, len: (len + slack) as u256)
         }
     }
 
     #[inline(always)]
     fn copy_next(mut self, dest: *u8, len: usize) {
-        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: len as u256) }
-        self.advance(len)
+        unsafe { self.copy_next_unchecked(dest, len) }
+    }
+
+    fn take_be_u32(mut self) -> u32 {
+        self.read_be<u32>()
+    }
+
+    // Workaround for Sonatina's inliner multi-use penalty (`inliner/cost.rs`),
+    // which counts scalarizable `local_object_arg` ops on `Cursor<CallData>`
+    // against the 64x unrolled call sites in `SphincsV1::wots_leaf`.
+    #[inline(always)]
+    fn take_digest<const N: usize>(mut self) -> WordPrefix<N> {
+        self.take<N>()
     }
 }
 
-/// Zero-allocation two-part fixed-width byte source (`SPLIT` bytes in `first`,
-/// remaining `TOTAL - SPLIT` bytes in `second`, both left-aligned in `u256`).
-pub(ingot) struct SplitWords<const SPLIT: usize, const TOTAL: usize> {
-    pub(ingot) first: u256,
-    pub(ingot) second: u256,
-}
-
-impl<const SPLIT: usize, const TOTAL: usize> Copy for SplitWords<SPLIT, TOTAL> {}
-
-impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOTAL> {
-    fn len(self) -> usize {
-        TOTAL
+/// Require the next ABI tail at `offset` and return its padded end.
+#[inline(always)]
+pub(ingot) fn canonical_end(_ view: BytesView<CallData>, _ offset: u256) -> u256 {
+    if view.start() != offset + 32 || !view.padding_is_zero() {
+        revert_empty()
     }
-
-    #[arithmetic(unchecked)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        if offset == 0 {
-            self.first
-        } else if offset == SPLIT {
-            self.second
-        } else {
-            core::panic()
-        }
-    }
+    view.padded_end()
 }
