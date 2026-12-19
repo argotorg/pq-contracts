@@ -66,7 +66,7 @@ The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90)
 
 | Build | Variable ABI | Fixed ABI | Protocol |
 | --- | ---: | ---: | ---: |
-| Fe | 76,355 / 15,580 | 76,137 / 15,472 | 75,971 / 14,389 |
+| Fe | 76,491 / 14,677 | 76,137 / 15,472 | 75,971 / 14,389 |
 | Core Solidity (Sonatina, `-O 2`) | 112,077 / 3,335 | | 110,208 / 3,205 |
 | Core Solidity (Sonatina, `SPHINCS_OPTIMIZE_RUNS=max`) | | | 102,616 / 10,647 |
 | Core Solidity (Yul) | 137,453 / 3,853 | | 128,291 / 3,140 |

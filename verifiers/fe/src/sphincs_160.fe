@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! EIP-8141 leanSPHINCS parameter set (20-byte nodes, 6,772-byte signatures, ethereum/lean-sphincs@b8baf1b).
 
-use core::MemSpan
+use core::{MemSpan, Option}
+use core::abi::ByteSource
+use std::abi::CalldataBytesView
+use std::evm::{CallData, revert_empty}
+use ingot::contracts::BYTES_HEAD_END
+use ingot::inputs::ExactBytes
 use ingot::lean_sphincs::{self, SphincsParams}
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
@@ -57,4 +62,27 @@ pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
     lean_sphincs::verify<Parameters>(public_key, message, signature)
+}
+
+/// Geas returns false for any wrong length. Only correctly sized arguments
+/// must use the exact, zero-padded Solidity encoding.
+pub(ingot) fn verify_canonical(
+    key: CalldataBytesView,
+    message: CalldataBytesView,
+    signature: CalldataBytesView,
+) -> bool {
+    let Option::Some(key) = ExactBytes<PUBLIC_KEY_LEN>::try_from(key) else { return false }
+    let Option::Some(message) = ExactBytes<MESSAGE_LEN>::try_from(message) else { return false }
+    let Option::Some(signature) = ExactBytes<SIGNATURE_LEN>::try_from(signature) else { return false }
+
+    let key_end = key.canonical_end(BYTES_HEAD_END)
+    let message_end = message.canonical_end(key_end)
+    let signature_end = signature.canonical_end(message_end)
+    if signature_end != CallData::new().len() { revert_empty() }
+
+    lean_sphincs::verify_unrolled<Parameters>(
+        public_key: key.as_calldata(),
+        message: message.as_calldata(),
+        signature: signature.as_calldata(),
+    )
 }
