@@ -2,7 +2,7 @@
 //! EIP-8141 leanSPHINCS parameter set (18-byte nodes, 5,646-byte signatures, ethereum/lean-sphincs@e03316d).
 
 use core::MemSpan
-use ingot::lean_sphincs::{self, SphincsParams}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
@@ -41,7 +41,7 @@ impl SphincsParams for Parameters {
         seed: Digest<18>,
         root: Digest<18>,
         message: M,
-    ) -> (u256, u256)
+    ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
         var input = Preimage::new()
@@ -51,7 +51,7 @@ impl SphincsParams for Parameters {
         input.push_word(FRAME_FIRST, len: 32)
         input.push_word(FRAME_LAST, len: FRAME_LEN - 32)
         input.push_message(message, len: Self::MESSAGE_LEN)
-        (input.hash(), 0)
+        MessageDigest<Self> { first: input.hash(), second: 0 }
     }
 }
 

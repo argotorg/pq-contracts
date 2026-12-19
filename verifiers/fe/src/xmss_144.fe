@@ -9,6 +9,7 @@ use ingot::primitives::{
     ChainStep,
     Digest,
     LeafBuf,
+    MerklePath,
     NodeStep,
     Preimage,
     Scratch,
@@ -16,7 +17,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold_bounded,
+    merkle_fold_unrolled,
     permutations,
     read_slice_digest,
     wots_complete,
@@ -171,8 +172,8 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: Signa
     }
 
     var cursor = signature.cursor()
-    let root = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: 0)
-    let seed = read_slice_digest<X::Wots::N, K>(bytes: public_key, offset: X::Wots::N)
+    let root = read_slice_digest<X::Wots::N>(bytes: public_key, offset: 0)
+    let seed = read_slice_digest<X::Wots::N>(bytes: public_key, offset: X::Wots::N)
     let raw_index = cursor.take_be_u32()
     let leaf_index: u32 = swap_bytes(raw_index)
 
@@ -200,7 +201,7 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: Signa
     let tree_adrs_word = seed_tail | (adrs_base(typ: ADRS_TREE, keypair: 0) >> ((32 - X::ADDRESS_LEN) * 8) as u256)
     let domain = Domain<X> { adrs_word_base: tree_adrs_word }
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<X::Wots, Domain<X>, S::Cursor, X::PREFIX_LEN>(
+        wots_complete<X::Wots, X::PREFIX_LEN>(
             digest,
             signature: mut cursor,
             domain,
@@ -209,13 +210,8 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: Signa
     let Option::Some(leaf) = leaf_opt else { return false }
 
     with (WorkBuf = mut work) {
-        merkle_fold_bounded<X::Wots::N, Domain<X>, S::Cursor>(
-            domain,
-            leaf,
-            leaf_index: leaf_index as u64,
-            height: X::HEIGHT,
-            signature: mut cursor,
-        )
+        let path = MerklePath::local(leaf: leaf_index as u64, height: X::HEIGHT)
+        merkle_fold_unrolled(domain, leaf, path, signature: mut cursor)
     } == root
 }
 
@@ -224,9 +220,9 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
     message: M,
     signature: S,
 ) -> bool {
-    verify_with<Parameters, K, M, S>(public_key, message, signature)
+    verify_with<Parameters>(public_key, message, signature)
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
-    verify_slices<MemSpan, MemSpan, MemSpan>(public_key, message, signature)
+    verify_slices(public_key, message, signature)
 }

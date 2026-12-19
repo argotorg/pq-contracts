@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::{Digest, WotsDigits, WotsSpec}
+
+#[test]
+fn hashsig_wots_digits_follow_chain_order() {
+    // Staged even-length nibbles reuse the two lanes from the sum.
+    let hash = Digest<2>::from_raw(raw: 0x12af << 240)
+    let high = WotsDigits<WotsSpec<2, 4, 28, false>>::decode(hash).unwrap()
+    let low = WotsDigits<WotsSpec<2, 4, 28, true>>::decode(hash).unwrap()
+    core::assert(high.at(0) == 1 && high.at(1) == 2 && high.at(2) == 10 && high.at(3) == 15)
+    core::assert(low.at(0) == 2 && low.at(1) == 1 && low.at(2) == 15 && low.at(3) == 10)
+    core::assert(WotsDigits<WotsSpec<2, 4, 27, false>>::decode(hash).is_none())
+
+    // Odd lengths and other radices use the packed representation.
+    let odd = Digest<1>::from_raw(raw: 0x5f << 248)
+    let nibbles = WotsDigits<WotsSpec<1, 4, 20, true>>::decode(odd).unwrap()
+    core::assert(nibbles.at(0) == 15 && nibbles.at(1) == 5)
+    let pairs = Digest<1>::from_raw(raw: 0xe4 << 248)
+    let digits = WotsDigits<WotsSpec<1, 2, 6, false>>::decode(pairs).unwrap()
+    core::assert(digits.at(0) == 3 && digits.at(1) == 2 && digits.at(2) == 1 && digits.at(3) == 0)
+    let reversed = WotsDigits<WotsSpec<1, 2, 6, true>>::decode(pairs).unwrap()
+    core::assert(reversed.at(0) == 0 && reversed.at(1) == 1)
+    core::assert(reversed.at(2) == 2 && reversed.at(3) == 3)
+    core::assert(WotsDigits<WotsSpec<1, 2, 5, false>>::decode(pairs).is_none())
+}

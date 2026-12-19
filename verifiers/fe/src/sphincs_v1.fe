@@ -2,7 +2,7 @@
 //! Pre-2026-12-11 leanSPHINCS parameter set (16-byte nodes, 7,740-byte signatures).
 
 use core::MemSpan
-use ingot::lean_sphincs::{self, SphincsParams}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
 use ingot::primitives::{ByteSlice, Digest, Preimage, SignatureInput, WorkBuf, WotsParams, WotsSpec}
 
 pub(ingot) struct Parameters {}
@@ -39,7 +39,7 @@ impl SphincsParams for Parameters {
         seed: Digest<16>,
         root: Digest<16>,
         message: M,
-    ) -> (u256, u256)
+    ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
         var input = Preimage::new()
@@ -52,7 +52,7 @@ impl SphincsParams for Parameters {
         input.push_word(0, len: Self::COUNTER_LEN)
         let first = input.hash()
         second.push_word(1 << 224, len: Self::COUNTER_LEN)
-        (first, second.hash())
+        MessageDigest<Self> { first, second: second.hash() }
     }
 }
 
@@ -65,7 +65,7 @@ pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_unrolled<Parameters, K, M, S>(public_key, message, signature)
+    lean_sphincs::verify_unrolled<Parameters>(public_key, message, signature)
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
