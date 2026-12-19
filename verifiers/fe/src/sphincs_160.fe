@@ -7,7 +7,7 @@ use std::abi::CalldataBytesView
 use std::evm::{CallData, revert_empty}
 use ingot::contracts::BYTES_HEAD_END
 use ingot::inputs::ExactBytes
-use ingot::lean_sphincs::{self, SphincsParams}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
@@ -43,7 +43,7 @@ impl SphincsParams for Parameters {
         seed: Digest<20>,
         root: Digest<20>,
         message: M,
-    ) -> (u256, u256)
+    ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
         var input = Preimage::new()
@@ -52,7 +52,7 @@ impl SphincsParams for Parameters {
         input.push_digest(root)
         input.push_word(FRAME, len: FRAME_LEN)
         input.push_message(message, len: Self::MESSAGE_LEN)
-        (input.hash(), 0)
+        MessageDigest<Self> { first: input.hash(), second: 0 }
     }
 }
 

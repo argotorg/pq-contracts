@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::{MessageDigest, Position}
+use ingot::sphincs_160::Parameters as S160
+use ingot::sphincs_v1::Parameters as V1
+
+#[test]
+fn sphincs_160_digest_and_positions() {
+    // FORS uses bits 0..170. Set all padding bits and the unused suffix
+    // to one so a field accidentally including them changes the answer.
+    let digest = MessageDigest<S160> {
+        first: 0xaa80000000000000000000000000000000000000557fff579bd2edffffffffff,
+        second: 0,
+    }
+    core::assert(digest.fors_path(opening: 0).leaf_index() == 0x2aa)
+    core::assert(digest.fors_path(opening: 16).leaf_index() == 0x4155)
+    let (first, index) = digest.hypertree()
+    core::assert(index == 0x2af37a4d)
+
+    // Read layers out of order. The path packs 5, 5, then 20 bits.
+    let top = Position<S160>::new(index, layer: 2)
+    let bottom = Position<S160>::new(index, layer: 0)
+    let middle = Position<S160>::new(index, layer: 1)
+    core::assert(top.tree == 0 && top.leaf == 0xabcde)
+    core::assert(first.layer == 0 && first.tree == bottom.tree && first.leaf == bottom.leaf)
+    core::assert(bottom.tree == 0x1579bd2 && bottom.leaf == 13)
+    core::assert(middle.tree == top.leaf as u64 && middle.leaf == 18)
+}
+
+#[test]
+fn sphincs_v1_tree_crosses_digest_words() {
+    // The last two bytes of the first word and first byte of the
+    // second form the tree field. Only its low 18 bits are significant.
+    let digest = MessageDigest<V1> { first: 0xfe34, second: 0x5678 << 240 }
+    let (bottom, index) = digest.hypertree()
+    core::assert(bottom.tree == 0x23456 && bottom.leaf == 0x78)
+    core::assert(index == 0x2345678)
+}
