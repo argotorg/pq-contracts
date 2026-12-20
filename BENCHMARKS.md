@@ -75,7 +75,7 @@ The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90)
 | Classic Solidity | 220,532 / 2,545 | | 219,902 / 2,303 |
 | [Upstream reference](verifiers/solidity/reference/sphincs-160/) | | 90,086 / 11,918 | |
 
-These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`e4a29b203`](https://github.com/fe-lang/sonatina/commit/e4a29b20373023542828b28268270bb3eac4fb75) at `-O 2` unless indicated. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
+These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`0bad5df1c`](https://github.com/fe-lang/sonatina/commit/0bad5df1c20354fc587db9e022cf7a349a10e9c9) at `-O 2` unless indicated. The standalone WOTS loop relies on this compiler revision to turn the runtime starting digit into a jump table. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
 
 ## Public devnet admission
 

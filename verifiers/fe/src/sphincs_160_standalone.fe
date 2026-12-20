@@ -271,8 +271,7 @@ impl Digits {
     }
 }
 
-#[inline(always)]
-fn chain_tail(_ initial: Hash, _ start: usize) -> Hash
+fn chain(_ initial: Hash, start: usize) -> Hash
     uses (work: mut Work)
 {
     var value = initial
@@ -283,30 +282,4 @@ fn chain_tail(_ initial: Hash, _ start: usize) -> Hash
         value = Hash::from_word(keccak256(work.head(PREFIX + N)))
     }
     value
-}
-
-#[inline(always)]
-fn chain(_ value: Hash, start: usize) -> Hash
-    uses (work: mut Work)
-{
-    // Literal starts let the compiler unroll each suffix. A digit of 15
-    // already denotes the endpoint and requires no hashes.
-    match start {
-        0 => chain_tail(value, 0),
-        1 => chain_tail(value, 1),
-        2 => chain_tail(value, 2),
-        3 => chain_tail(value, 3),
-        4 => chain_tail(value, 4),
-        5 => chain_tail(value, 5),
-        6 => chain_tail(value, 6),
-        7 => chain_tail(value, 7),
-        8 => chain_tail(value, 8),
-        9 => chain_tail(value, 9),
-        10 => chain_tail(value, 10),
-        11 => chain_tail(value, 11),
-        12 => chain_tail(value, 12),
-        13 => chain_tail(value, 13),
-        14 => chain_tail(value, 14),
-        _ => value,
-    }
 }
