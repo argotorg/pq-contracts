@@ -58,7 +58,7 @@ The `leanSPHINCS (EIP-8141)` row is the 18-byte-node scheme of `ethereum/lean-sp
 
 The SSA-CFG column is the same Solidity source compiled with `--experimental --via-ssa-cfg --optimize` by a development build of solc (0.9.1-develop), which is the only place that code generator exists. That build's ordinary IR pipeline gives 42,871, 202,684 and 200,611 gas for leanXMSS, pre-2026-12-11 leanSPHINCS, and EIP-8141 leanSPHINCS. Both classic Solidity columns use `--optimize-runs 1000000`; `999999999` produces the same code. At solc's default of 200 that compiler gives 42,040, 208,338 and 202,617 gas through the IR pipeline and 65,633, 264,958 and 307,837 with SSA-CFG, in 1,244, 1,764 and 1,854 bytes and 1,789, 2,299 and 2,379 bytes. The 144-bit leanXMSS profile and the EIP-8141 protocol verifier row were not built with the 0.9.1-develop SSA-CFG compiler; the upstream unrolled leanXMSS library (`ethereum/leanxmss-evm-verifier` at `b7378cb`) targets solc 0.8.38 and is not compiled in this solc 0.8.33 tree.
 
-The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). Fe used `87d11ddfd9` plus the library changes from [Fe #2188](https://github.com/argotorg/fe/pull/2188) at `82bccc34cc`, Sonatina [`e4a29b203`](https://github.com/fe-lang/sonatina/commit/e4a29b20373023542828b28268270bb3eac4fb75) and `-O 2` for the tables above. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`, `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
+The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). Fe used `87d11ddfd9` plus the library changes from [Fe #2188](https://github.com/argotorg/fe/pull/2188) at `82bccc34cc`, Sonatina [`3155eb97a`](https://github.com/fe-lang/sonatina/commit/3155eb97ace2a0983f6d497a87273fe7485aef43) and `-O 2` for the tables above. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`, `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
 
 ### leanSPHINCS 160-bit profile
 
@@ -75,7 +75,7 @@ The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90)
 | Classic Solidity | 220,532 / 2,545 | | 219,902 / 2,303 |
 | [Upstream reference](verifiers/solidity/reference/sphincs-160/) | | 90,086 / 11,918 | |
 
-These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`7d5ddef43`](https://github.com/fe-lang/sonatina/commit/7d5ddef4393480952815989a6cf3560cb006ec59) at `-O 2` unless indicated. The standalone WOTS loop relies on this compiler revision to turn the runtime starting digit into a jump table. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
+These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`3155eb97a`](https://github.com/fe-lang/sonatina/commit/3155eb97ace2a0983f6d497a87273fe7485aef43) at `-O 2` unless indicated. Sonatina uses the four-bit digit bound to lower the shared and standalone WOTS loops to jump tables. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs.
 
 ## Public devnet admission
 
