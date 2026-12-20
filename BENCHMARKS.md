@@ -67,15 +67,15 @@ The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90)
 | Build | Variable ABI | Fixed ABI | Protocol |
 | --- | ---: | ---: | ---: |
 | Fe | 76,498 / 14,666 | 76,137 / 15,466 | 75,971 / 14,386 |
-| Fe (standalone, canonical calldata, `-O 2`) | 76,515 / 14,506 | | |
-| Fe (standalone, canonical calldata, `-O s`) | 77,715 / 8,738 | | |
+| Fe (standalone, canonical calldata, `-O 2`) | 76,506 / 14,506 | | |
+| Fe (standalone, canonical calldata, `-O s`) | 77,706 / 8,738 | | |
 | Core Solidity (Sonatina, `-O 2`) | 112,077 / 3,335 | | 110,208 / 3,205 |
 | Core Solidity (Sonatina, `SPHINCS_OPTIMIZE_RUNS=max`) | | | 102,616 / 10,647 |
 | Core Solidity (Yul) | 137,453 / 3,853 | | 128,291 / 3,140 |
 | Classic Solidity | 220,532 / 2,545 | | 219,902 / 2,303 |
 | [Upstream reference](verifiers/solidity/reference/sphincs-160/) | | 90,086 / 11,918 | |
 
-These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`0bad5df1c`](https://github.com/fe-lang/sonatina/commit/0bad5df1c20354fc587db9e022cf7a349a10e9c9) at `-O 2` unless indicated. The standalone WOTS loop relies on this compiler revision to turn the runtime starting digit into a jump table. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
+These measurements use Fe `87d11ddfd9` plus the Fe #2188 libraries and Sonatina [`7d5ddef43`](https://github.com/fe-lang/sonatina/commit/7d5ddef4393480952815989a6cf3560cb006ec59) at `-O 2` unless indicated. The standalone WOTS loop relies on this compiler revision to turn the runtime starting digit into a jump table. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
 
 ## Public devnet admission
 

@@ -18,14 +18,21 @@ const LAYERS: usize = 3
 const HEIGHTS: [usize; LAYERS] = [5, 5, 20]
 const TREE_MASK: u256 = (1 << ((HEIGHTS[1] + HEIGHTS[2]) as u256)) - 1
 const LEAF_MASK: u256 = (1 << (HEIGHTS[0] as u256)) - 1
-const CHAINS: usize = 40
+const CHAINS: usize = 2 * N
+const CHAIN_END: usize = 15
 const TARGET: usize = 375
 const COUNTER_LEN: usize = 4
 const OPENING_LEN: usize = (1 + FORS_HEIGHT) * N
 const WOTS_LEN: usize = COUNTER_LEN + CHAINS * N
 const FORS_LEN: usize = FORS_TREES * OPENING_LEN
 const SIG_LEN: usize = N + FORS_LEN + LAYERS * WOTS_LEN + (HEIGHTS[0] + HEIGHTS[1] + HEIGHTS[2]) * N
-const PREFIX: usize = N + 22  // seed || compressed address
+
+// The hash prefix is the seed followed by the compressed address.
+const ADDRESS_LEN: usize = 22
+const PREFIX: usize = N + ADDRESS_LEN
+const CHAIN_OFFSET: usize = PREFIX - 5
+const STEP_OFFSET: usize = PREFIX - 1
+const NODE_WORD_OFFSET: usize = PREFIX - 32
 
 // H_msg includes the 20-byte frame 0x00 || 0x12 || context.
 const FRAME: PackedBytes<20> = (0 as u8, 18 as u8, "leanSPHINCS:160-v1").as_bytes()
@@ -169,7 +176,7 @@ fn climb(address: u256, leaf: Hash, index: usize, path: mut Input, height: usize
         }
         path_index >>= 1
         let parent = address | ((level as u256) << 32) | (path_index as u256)
-        work.write_word(offset: PREFIX - 32, value: parent)
+        work.write_word(offset: NODE_WORD_OFFSET, value: parent)
         node = Hash::from_word(keccak256(work.head(PREFIX + 2 * N)))
     }
     node
@@ -191,7 +198,7 @@ fn fors_pk_from_sig(at: Position, seed: Hash, digest: u256, sig: mut Input) -> H
     #[unroll]
     for tree in 0..FORS_TREES {
         let index = fors_index(digest, tree)
-        work.write_word(offset: PREFIX - 32, value: address | (index as u256))
+        work.write_word(offset: NODE_WORD_OFFSET, value: address | (index as u256))
         work.write_prefix(offset: PREFIX, value: sig.take<N>())
         let leaf = Hash::from_word(keccak256(work.head(PREFIX + N)))
         let root = climb(address, leaf, index, path: mut sig, height: FORS_HEIGHT)
@@ -200,7 +207,7 @@ fn fors_pk_from_sig(at: Position, seed: Hash, digest: u256, sig: mut Input) -> H
     Hash::from_word(keccak256(roots.head(PREFIX + FORS_TREES * N)))
 }
 
-// Advance by the logical proof length, independent of the staging copy's lookahead.
+// Leave the outer cursor at the authentication path.
 fn take_wots(sig: mut Input) -> Input {
     let proof = sig
     sig.skip(WOTS_LEN)
@@ -212,7 +219,8 @@ fn wots_pk_from_sig(at: Position, current: Hash, proof: Input) -> Option<Hash>
 {
     work.write_word(offset: N, value: at.address(ENCODING))
     work.write_prefix(offset: PREFIX, value: current)
-    work.write_word(offset: PREFIX + N, value: proof.peek())
+    var chains = proof
+    work.write_prefix(offset: PREFIX + N, value: chains.take<COUNTER_LEN>())
     let hash = keccak256(work.head(PREFIX + N + COUNTER_LEN))
     let Option::Some(digits) = Digits::decode(hash) else { return Option::None }
 
@@ -220,21 +228,18 @@ fn wots_pk_from_sig(at: Position, current: Hash, proof: Input) -> Option<Hash>
     work.write_word(offset: N, value: at.address(CHAIN))
 
     // A full-word endpoint store ends exactly at the next unread chain.
-    // Read 12 bytes ahead into the path to initialize the last word.
-    // Even the shortest path has 100 bytes.
-    var chains = proof
-    chains.skip(COUNTER_LEN)
+    // The last load extends into scratch slack. Only its first N bytes matter.
     unsafe {
         chains.copy_next_unchecked(
             dest: ptr::offset_bytes(roots.ptr(), CHAIN_INPUT),
-            len: CHAINS * N + (32 - N),
+            len: CHAINS * N,
         )
     }
 
     #[unroll]
     for i in 0..CHAINS {
         let value = Hash::from_word(roots.read_word(CHAIN_INPUT + i * N))
-        work.write_byte(offset: PREFIX - 5, value: i.downcast_truncate())
+        work.write_byte(offset: CHAIN_OFFSET, value: i.downcast_truncate())
         let end = chain(value, start: digits.at(i))
         roots.write_prefix(offset: PREFIX + i * N, value: end)
     }
@@ -276,8 +281,8 @@ fn chain(_ initial: Hash, start: usize) -> Hash
 {
     var value = initial
     #[unroll]
-    for step in start..15 {
-        work.write_byte(offset: PREFIX - 1, value: step.downcast_truncate())
+    for step in start..CHAIN_END {
+        work.write_byte(offset: STEP_OFFSET, value: step.downcast_truncate())
         work.write_prefix(offset: PREFIX, value)
         value = Hash::from_word(keccak256(work.head(PREFIX + N)))
     }
