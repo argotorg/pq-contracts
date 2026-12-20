@@ -3,6 +3,7 @@
 
 use core::{AsBytes, Copy, Option, PackedBytes, ScratchBuffer, WordPrefix}
 use core::abi::Cursor
+use core::num::splat
 use core::ptr
 use std::evm::crypto::keccak256
 use std::evm::{CallData, revert_empty}
@@ -15,6 +16,8 @@ const FORS_TREES: usize = 17
 const FORS_HEIGHT: usize = 10
 const LAYERS: usize = 3
 const HEIGHTS: [usize; LAYERS] = [5, 5, 20]
+const TREE_MASK: u256 = (1 << ((HEIGHTS[1] + HEIGHTS[2]) as u256)) - 1
+const LEAF_MASK: u256 = (1 << (HEIGHTS[0] as u256)) - 1
 const CHAINS: usize = 40
 const TARGET: usize = 375
 const COUNTER_LEN: usize = 4
@@ -65,8 +68,8 @@ impl Copy for Position {}
 impl Position {
     // The tree occupies the low 25 bits of bytes 22..26, the leaf the low 5 bits of byte 26.
     fn bottom(_ digest: u256) -> Self {
-        let tree: usize = ((digest >> 48) & 0x1ffffff).downcast_truncate()
-        let leaf: usize = ((digest >> 40) & 31).downcast_truncate()
+        let tree: usize = ((digest >> 48) & TREE_MASK).downcast_truncate()
+        let leaf: usize = ((digest >> 40) & LEAF_MASK).downcast_truncate()
         Self { layer: 0, tree, leaf }
     }
 
@@ -87,7 +90,7 @@ impl Position {
     // One word ending at the children covers the final 10 seed bytes and
     // the 22-byte address. The low 8 bytes hold the height and index.
     fn node_base(self, _ tag: u256, _ seed: Hash) -> u256 {
-        ((seed.word_unmasked() >> 96) << 176) | (self.address(tag) >> 80)
+        (seed.to_uint() << 176) | (self.address(tag) >> 80)
     }
 }
 
@@ -124,9 +127,8 @@ fn verify(key: Input, message: Input, signature: Input) -> bool {
         #[unroll]
         for layer in 0..LAYERS {
             if layer > 0 { at = at.parent() }
-            let Option::Some(leaf) = wots_pk_from_sig(at, current, proof: sig) else { return false }
-            // The helper reads ahead on a copy, leaving the path for climb.
-            sig.skip(WOTS_LEN)
+            let proof = take_wots(sig: mut sig)
+            let Option::Some(leaf) = wots_pk_from_sig(at, current, proof) else { return false }
             current = climb(
                 address: at.node_base(TREE, seed), leaf, index: at.leaf, path: mut sig, height: HEIGHTS[layer],
             )
@@ -158,9 +160,10 @@ fn climb(address: u256, leaf: Hash, index: usize, path: mut Input, height: usize
     #[unroll]
     for level in 1..(height + 1) {
         // Copy the sibling last. The full-word node store can overlap it.
-        let node_offset = PREFIX + (path_index & 1) * N
+        let side = (path_index & 1) * N
+        let node_offset = PREFIX + side
         work.write_prefix(offset: node_offset, value: node)
-        let sibling_offset = 2 * PREFIX + N - node_offset
+        let sibling_offset = PREFIX + N - side
         unsafe {
             path.copy_next_unchecked(dest: ptr::offset_bytes(work.ptr(), sibling_offset), len: N)
         }
@@ -195,6 +198,13 @@ fn fors_pk_from_sig(at: Position, seed: Hash, digest: u256, sig: mut Input) -> H
         roots.write_prefix(offset: PREFIX + tree * N, value: root)
     }
     Hash::from_word(keccak256(roots.head(PREFIX + FORS_TREES * N)))
+}
+
+// Advance by the logical proof length, independent of the staging copy's lookahead.
+fn take_wots(sig: mut Input) -> Input {
+    let proof = sig
+    sig.skip(WOTS_LEN)
+    proof
 }
 
 fn wots_pk_from_sig(at: Position, current: Hash, proof: Input) -> Option<Hash>
@@ -238,16 +248,18 @@ struct Digits {
 }
 impl Copy for Digits {}
 
+const NIBBLES: u256 = Hash::from_word(splat(0x0f as u8)).to_uint()
+const BYTE_PAIRS: u256 = Hash::from_word(splat(0x00ff as u16)).to_uint()
+
 impl Digits {
     fn decode(_ hash: u256) -> Option<Self> {
-        let raw = hash >> 96
-        let mask: u256 = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
-        let hi = (raw >> 4) & mask
-        let lo = raw & mask
+        let raw = Hash::from_word(hash).to_uint()
+        let hi = (raw >> 4) & NIBBLES
+        let lo = raw & NIBBLES
         // Four digits sum to at most 60, so these lanes cannot carry.
         // Since 2^16 = 1 mod 65535, the remainder sums the 16-bit lanes.
         let bytes = hi + lo
-        let pairs = (bytes + (bytes >> 8)) & 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff
+        let pairs = (bytes + (bytes >> 8)) & BYTE_PAIRS
         if pairs % 0xffff != TARGET as u256 { return Option::None }
         Option::Some(Self { hi, lo })
     }
