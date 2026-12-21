@@ -44,9 +44,8 @@ contract FeSphincsV1Test is SphincsV1Vectors {
 
 // Reversing the two equally padded tails leaves the signature at 0x144.
 // Its start says nothing about the addresses or lengths of the other fields.
-function checkReorderedTails(address target, VerifierVectors.Vector memory item) view {
-    bytes memory callData =
-        abi.encodeWithSignature("verify(bytes,bytes,bytes)", item.message, item.key, item.signature);
+function reorderedTails(VerifierVectors.Vector memory item) pure returns (bytes memory callData) {
+    callData = abi.encodeWithSignature("verify(bytes,bytes,bytes)", item.message, item.key, item.signature);
     assembly ("memory-safe") {
         // Skip the in-memory length and selector. Swap only the two head offsets.
         let head := add(callData, 36)
@@ -54,6 +53,10 @@ function checkReorderedTails(address target, VerifierVectors.Vector memory item)
         mstore(head, mload(add(head, 32)))
         mstore(add(head, 32), first)
     }
+}
+
+function checkReorderedTails(address target, VerifierVectors.Vector memory item) view {
+    bytes memory callData = reorderedTails(item);
     (bool ok, bytes memory ret) = target.staticcall(callData);
     require(ok && abi.decode(ret, (bool)), "reordered tails rejected");
 
@@ -174,32 +177,85 @@ contract FeSphincs160Test is Sphincs160Vectors {
         checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
     }
 
+    function expectRevertEmpty(address target, bytes memory input) private view {
+        (bool ok, bytes memory ret) = target.staticcall(input);
+        require(!ok && ret.length == 0, "expected empty revert");
+    }
+
+    function expectFalse(address target, bytes memory input) private view {
+        (bool ok, bytes memory ret) = target.staticcall(input);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "expected false");
+    }
+
     function testSphincs160BytesExtent() public {
-        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
-        checkSignatureExtent(deploySphincs160(), verifyCall(item), item.signature.length);
+        address target = deploySphincs160();
+        bytes memory input = verifyCall(vector(fixtureFunctions("sphincs_160"), 0, false));
+        require(input.length == 7108, "unexpected canonical size");
+        expectRevertEmpty(target, bytes.concat(input, hex"00"));
+        expectRevertEmpty(target, bytes.concat(input, hex"01"));
+
+        // Truncate the final padding one byte at a time, then the payload.
+        for (uint256 size = input.length - 1; size >= 7095; --size) {
+            assembly ("memory-safe") {
+                mstore(input, size)
+            }
+            expectRevertEmpty(target, input);
+        }
     }
 
-    function testSphincs160BytesReorderedTails() public {
-        checkReorderedTails(deploySphincs160(), vector(fixtureFunctions("sphincs_160"), 0, false));
+    function testSphincs160BytesPadding() public {
+        address target = deploySphincs160();
+        bytes memory input = verifyCall(vector(fixtureFunctions("sphincs_160"), 0, false));
+        // First and last padding bytes of the key, message and signature.
+        uint256[6] memory offsets = [uint256(172), 195, 268, 291, 7096, 7107];
+        for (uint256 i; i < offsets.length; ++i) {
+            input[offsets[i]] = 0x01;
+            expectRevertEmpty(target, input);
+            input[offsets[i]] = 0;
+        }
     }
 
-    function testSphincs160BytesNonCanonicalOffset() public {
+    function testSphincs160BytesOffsets() public {
         address target = deploySphincs160();
         Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
-        bytes memory nonCanonical = bytes.concat(
-            bytes4(keccak256("verify(bytes,bytes,bytes)")),
-            abi.encode(uint256(0x60), uint256(0xc0), uint256(0x140)),
-            abi.encode(item.key.length),
-            item.key,
-            new bytes(32 - (item.key.length % 32)),
-            abi.encode(item.message.length),
-            item.message,
-            new bytes(32 - (item.message.length % 32)),
-            bytes32(uint256(0xdeadbeef)),
-            abi.encode(item.signature.length),
-            item.signature
-        );
-        checkMovedSignature(target, nonCanonical, 20 * 20);
+        expectRevertEmpty(target, reorderedTails(item));
+
+        bytes memory input = verifyCall(item);
+        // Alias either of the equal-length fields without changing the total size.
+        input[35] = 0xc0;
+        expectRevertEmpty(target, input);
+        input[35] = 0x60;
+        input[67] = 0x60;
+        expectRevertEmpty(target, input);
+
+        // Move the signature length and payload one byte into its padding.
+        // All three values and the total calldata size are unchanged.
+        input[67] = 0xc0;
+        input[99] = 0x21; // 0x120 -> 0x121
+        uint256 tailSize = 32 + item.signature.length;
+        assembly ("memory-safe") {
+            let tail := add(input, 324) // bytes header + selector + 0x120
+            mcopy(add(tail, 1), tail, tailSize)
+        }
+        expectRevertEmpty(target, input);
+    }
+
+    function testSphincs160BytesLengthPrecedence() public {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = reorderedTails(item);
+        input[131] = 0x27; // First tail declares 39 bytes.
+        expectFalse(target, input);
+        // A malformed later argument still takes precedence over a wrong length.
+        input[68] = 0xff;
+        expectRevertEmpty(target, input);
+        expectFalse(target, abi.encodeWithSelector(bytes4(keccak256("verify(bytes,bytes,bytes)")), 0, 0, 0));
+
+        // Check every length before inspecting padding, even for earlier fields.
+        item.signature = bytes.concat(item.signature, hex"00");
+        input = verifyCall(item);
+        input[172] = 0x01; // Dirty key padding, but the signature has the wrong length.
+        expectFalse(target, input);
     }
 }
 
