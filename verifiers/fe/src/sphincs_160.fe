@@ -64,16 +64,27 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
 
-/// Geas at 5e06f77 returns false for wrong lengths. Correctly sized
-/// arguments must use the exact, zero-padded Solidity encoding.
-pub(ingot) fn verify_canonical(
+/// Canonical Geas calldata entry point. When `REVERT_ON_BAD_LEN` is false
+/// (Geas 5e06f77), wrong argument lengths return false; when true (Geas
+/// 8cc0d76), wrong argument lengths revert. Correctly sized arguments must use
+/// the exact, zero-padded Solidity encoding.
+pub(ingot) fn verify_canonical<const REVERT_ON_BAD_LEN: bool>(
     key: CalldataBytesView,
     message: CalldataBytesView,
     signature: CalldataBytesView,
 ) -> bool {
-    let Option::Some(key) = ExactBytes<PUBLIC_KEY_LEN>::try_from(key) else { return false }
-    let Option::Some(message) = ExactBytes<MESSAGE_LEN>::try_from(message) else { return false }
-    let Option::Some(signature) = ExactBytes<SIGNATURE_LEN>::try_from(signature) else { return false }
+    let Option::Some(key) = ExactBytes<PUBLIC_KEY_LEN>::try_from(key) else {
+        if REVERT_ON_BAD_LEN { revert_empty() }
+        return false
+    }
+    let Option::Some(message) = ExactBytes<MESSAGE_LEN>::try_from(message) else {
+        if REVERT_ON_BAD_LEN { revert_empty() }
+        return false
+    }
+    let Option::Some(signature) = ExactBytes<SIGNATURE_LEN>::try_from(signature) else {
+        if REVERT_ON_BAD_LEN { revert_empty() }
+        return false
+    }
 
     let key_end = key.canonical_end(BYTES_HEAD_END)
     let message_end = message.canonical_end(key_end)
