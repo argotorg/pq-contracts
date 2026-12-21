@@ -4,12 +4,10 @@
 # PQAI_PARAM_BUILD is the path of the build without the .creation.hex or
 # .runtime.hex suffix, relative to the repository root.
 #
-# The funding key comes from FUNDER_KEY and must never be an argument of any
-# command. cast 1.8.6 reads a private key only from --private-key, from a
-# keystore, from --interactive, or from a hardware wallet; none of its options
-# has an environment variable for a raw key. The signing step is therefore
-# `send_create` below, which stops with exit status 3 until the maintainers
-# choose a way to supply the key that keeps it out of the arguments.
+# The funding key comes from FUNDER_KEY. cast reads a raw private key only from
+# --private-key, so the key is an argument of that one command, as it is for
+# spamoor in frametx-lean.sh. It is never printed. On a GitHub runner the VM is
+# used once and no other user can list its processes.
 set -euo pipefail
 
 die() {
@@ -35,7 +33,7 @@ init="0x$creation${key_word#0x}"
 
 # Prints the JSON receipt of a contract creation with the given initcode.
 send_create() {
-  DIE_STATUS=3 die "no way to give cast the funding key without a command-line argument; see the comment at the top of this script"
+  cast send --json --rpc-url "$PQAI_RPC" --private-key "$FUNDER_KEY" --create "$1"
 }
 
 receipt=$(send_create "$init")
