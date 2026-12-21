@@ -8,7 +8,7 @@ use std::evm::{CallData, revert_empty}
 use std::evm::crypto::keccak256
 use ingot::inputs::{CalldataBytes, SplitWords}
 use ingot::lean_sphincs::{self, SphincsParams, valid_sphincs}
-use ingot::primitives::{ByteSlice, Scratch}
+use ingot::primitives::{ByteCursor, ByteSlice, Scratch, SignatureInput}
 
 pub const PROTOCOL_KEY_LEN: usize = 32
 pub const PROTOCOL_MSG_LEN: usize = 32
@@ -44,17 +44,16 @@ pub(ingot) fn verify_calldata<S: SphincsParams>()
         revert_empty()
     }
 
-    // Both keys span two words. The second load can also read signature
-    // bytes, which lie outside the public key hash.
+    let public_key = CalldataBytes { start: PROTOCOL_PK_OFFSET as u256, len: S::PUBLIC_KEY_LEN }
     var pk = Scratch<S::PUBLIC_KEY_LEN>::new()
-    pk.write_word(offset: 0, value: cd.word_at(PROTOCOL_PK_OFFSET as u256))
-    pk.write_word(offset: 32, value: cd.word_at((PROTOCOL_PK_OFFSET + 32) as u256))
+    var key = public_key.cursor()
+    key.copy_next(dest: pk.ptr_at(offset: 0), len: S::PUBLIC_KEY_LEN)
     if pk.keccak(len: S::PUBLIC_KEY_LEN) != cd.word_at(0) {
         revert_empty()
     }
 
     let ok = lean_sphincs::verify_unrolled<S, CalldataBytes, SplitWords<32, S::MESSAGE_LEN>, CalldataBytes>(
-        public_key: CalldataBytes { start: PROTOCOL_PK_OFFSET as u256, len: S::PUBLIC_KEY_LEN },
+        public_key,
         message: SplitWords<32, S::MESSAGE_LEN> { first: cd.word_at(PROTOCOL_KEY_LEN as u256), second: 0 },
         signature: CalldataBytes { start: sig_offset as u256, len: S::SIGNATURE_LEN },
     )

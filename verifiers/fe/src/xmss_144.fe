@@ -16,7 +16,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold_bounded_const,
+    merkle_fold_bounded,
     permutations,
     read_slice_digest,
     wots_complete,
@@ -209,10 +209,11 @@ pub(ingot) fn verify_with<X: Xmss144Params, K: ByteSlice, M: ByteSlice, S: Signa
     let Option::Some(leaf) = leaf_opt else { return false }
 
     with (WorkBuf = mut work) {
-        merkle_fold_bounded_const<X::Wots::N, X::HEIGHT, Domain<X>, S::Cursor>(
+        merkle_fold_bounded<X::Wots::N, Domain<X>, S::Cursor>(
             domain,
             leaf,
             leaf_index: leaf_index as u64,
+            height: X::HEIGHT,
             signature: mut cursor,
         )
     } == root

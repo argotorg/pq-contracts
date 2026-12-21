@@ -16,7 +16,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsParams,
     WotsSpec,
-    merkle_fold_bounded_const,
+    merkle_fold_bounded,
     permutations,
     read_slice_digest,
     wots_complete,
@@ -203,10 +203,11 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
     // Pre-seed the Merkle node address template once (byte 7 = NODE, rest zero).
     work.write_word(offset: X::Wots::N, value: NODE_TAG)
     with (WorkBuf = mut work) {
-        merkle_fold_bounded_const<X::Wots::N, X::HEIGHT, Domain<X>, S::Cursor>(
+        merkle_fold_bounded<X::Wots::N, Domain<X>, S::Cursor>(
             domain,
             leaf,
             leaf_index,
+            height: X::HEIGHT,
             signature: mut cursor,
         )
     } == root

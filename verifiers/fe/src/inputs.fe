@@ -4,7 +4,7 @@
 use core::Copy
 use core::abi::ByteSource
 use std::evm::CallData
-use ingot::primitives::{ByteCursor, ByteSlice, SignatureInput}
+use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput}
 
 /// A range in calldata. Construct only after checking its extent.
 pub(ingot) struct CalldataBytes {
@@ -53,6 +53,19 @@ impl ByteCursor for CalldataCursor {
     #[inline(always)]
     fn peek_word(self) -> u256 {
         CallData::new().word_at(self.offset)
+    }
+
+    // CALLDATACOPY can fill the unused tail of the last word in the
+    // same copy. Those bytes may belong to the next field or be zero.
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn stage_words(self, offset: usize, len: usize, slack: usize)
+        uses (compression: mut LeafBuf)
+    {
+        let dest = compression.ptr_at(offset)
+        unsafe {
+            CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: (len + slack) as u256)
+        }
     }
 
     #[inline(always)]

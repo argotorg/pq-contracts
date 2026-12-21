@@ -13,7 +13,7 @@ use ingot::primitives::{
     WorkBuf,
     WotsSpec,
     merkle_fold,
-    merkle_fold_bounded_const,
+    merkle_fold_bounded,
     permutations,
     wots_complete,
     wots_complete_compact,
@@ -107,15 +107,17 @@ impl ingot::primitives::WotsParams for MiniWots4Le {
 }
 
 fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
-    var input = MemBuffer::new(32)
+    var input = MemBuffer::new(64)
     input.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    input.write_word(offset: 32, value: VALUE.raw | (SEED.raw >> 128))
     var work = Scratch<80>::new()
     work.write_digest(offset: 0, value: SEED)
     var rolled = input.span().cursor()
     var bounded = rolled
+    var paired = rolled
     let domain = TestDomain {}
     let expected = with (WorkBuf = mut work) {
-        merkle_fold<16, TestDomain, MemCursor>(
+        merkle_fold<16, TestDomain, MemCursor, false>(
             domain,
             leaf: VALUE,
             leaf_index: index,
@@ -123,16 +125,24 @@ fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
             signature: mut rolled,
         )
     }
+    let grouped = with (WorkBuf = mut work) {
+        merkle_fold<16, TestDomain, MemCursor, true>(
+            domain, leaf: VALUE, leaf_index: index, height: HEIGHT, signature: mut paired,
+        )
+    }
+    core::assert(grouped.to_word() == expected.to_word())
+    core::assert(paired.remaining() == rolled.remaining())
     let actual = with (WorkBuf = mut work) {
-        merkle_fold_bounded_const<16, HEIGHT, TestDomain, MemCursor>(
+        merkle_fold_bounded<16, TestDomain, MemCursor>(
             domain,
             leaf: VALUE,
             leaf_index: index,
+            height: HEIGHT,
             signature: mut bounded,
         )
     }
     core::assert(actual.to_word() == expected.to_word())
-    core::assert(bounded.remaining() == 32 - HEIGHT * 16)
+    core::assert(bounded.remaining() == 64 - HEIGHT * 16)
     core::assert(rolled.remaining() == bounded.remaining())
 }
 
@@ -145,6 +155,11 @@ fn hashsig_bounded_merkle_fold_matches_rolled() {
     compare_merkle_folds<2>(index: 1)
     compare_merkle_folds<2>(index: 2)
     compare_merkle_folds<2>(index: 3)
+    compare_merkle_folds<3>(index: 5)
+    compare_merkle_folds<4>(index: 0)
+    compare_merkle_folds<4>(index: 5)
+    compare_merkle_folds<4>(index: 10)
+    compare_merkle_folds<4>(index: 15)
 }
 
 #[test]
@@ -167,6 +182,19 @@ fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
         input.hash()
     }
     core::assert(hash == std::evm::crypto::keccak256(bytes.span()))
+}
+
+#[test]
+fn hashsig_wots_maximum_digit_sums() {
+    let ones: u256 = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: ones)) == 192)
+    core::assert(wots_digit_sum<WotsSpec<18, 2, 147, false>>(digest: Digest<18>::from_raw(raw: ones)) == 216)
+    // The 22-byte case must use the fallback because 264 exceeds the modulus.
+    core::assert(wots_digit_sum<WotsSpec<21, 2, 1, false>>(digest: Digest<21>::from_raw(raw: ones)) == 252)
+    core::assert(wots_digit_sum<WotsSpec<22, 2, 1, false>>(digest: Digest<22>::from_raw(raw: ones)) == 264)
+    core::assert(wots_digit_sum<WotsSpec<18, 4, 340, false>>(digest: Digest<18>::from_raw(raw: ones)) == 540)
+    core::assert(wots_digit_sum<WotsSpec<20, 4, 375, false>>(digest: Digest<20>::from_raw(raw: ones)) == 600)
+    core::assert(wots_digit_sum<WotsSpec<32, 4, 1, false>>(digest: Digest<32>::from_raw(raw: ones)) == 960)
 }
 
 #[test]
@@ -227,7 +255,7 @@ fn hashsig_primitives_match_spec_preimages() {
     // At leaf index 3, both siblings precede the computed node.
     var path_cursor = input.span().cursor()
     let root = with (WorkBuf = mut work) {
-        merkle_fold<16, TestDomain, MemCursor>(
+        merkle_fold<16, TestDomain, MemCursor, false>(
             domain,
             leaf: VALUE,
             leaf_index: 3,
@@ -239,15 +267,15 @@ fn hashsig_primitives_match_spec_preimages() {
 
     // Verify 4-bit LEAST_FIRST fast SWAR path matches compact rolled path.
     var input4 = MemBuffer::new(32)
-    input4.write_word(offset: 0, value: 0x1122334455667788 << 192)
+    input4.write_word(offset: 0, value: (0x1122334455667788 << 192) | (0xaabbccdd << 160))
     var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
     var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
     comp_fast.write_digest(offset: 0, value: SEED)
     comp_fast.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
     comp_compact.write_digest(offset: 0, value: SEED)
     comp_compact.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
-    // Nibbles of 0x2f, 0x14: sum = 2 + 15 + 1 + 4 = 22.
-    let digest4 = Digest<2>::from_raw(raw: 0x2f14 << 240)
+    // Low nibble first. The final digit is 15, so its input passes through unchanged.
+    let digest4 = Digest<2>::from_raw(raw: 0x21f4 << 240)
     var fast_cursor = input4.span().cursor()
     var compact_cursor = fast_cursor
     let fast4 = with (WorkBuf = mut work, LeafBuf = mut comp_fast) {
@@ -271,7 +299,9 @@ fn hashsig_primitives_match_spec_preimages() {
     let fast_endpoints = comp_fast.read_word(offset: 32) >> 192
     let compact_endpoints = comp_compact.read_word(offset: 32) >> 192
     core::assert(fast_endpoints == compact_endpoints)
+    core::assert((fast_endpoints & 0xffff) == 0x7788)
     core::assert(f4.to_word() == c4.to_word())
     core::assert(fast_cursor.remaining() == 24)
+    core::assert((fast_cursor.peek_word() >> 224) == 0xaabbccdd)
     core::assert(compact_cursor.remaining() == fast_cursor.remaining())
 }

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Solidity ABI entry points for the hash signature verifiers.
 
-use core::Copy
 use core::abi::{Abi, AbiSize}
 use std::abi::{Bytes, Bytes32, CalldataBytesView, Sol}
 use ingot::inputs::{CalldataBytes, SplitWords}
-use ingot::lean_sphincs::{self, SphincsParams, UNROLLED, valid_sphincs}
+use ingot::lean_sphincs::{self, SphincsParams, valid_sphincs}
 use ingot::primitives::{ByteSlice, WotsParams}
 use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
@@ -16,14 +15,7 @@ fn calldata(_ bytes: CalldataBytesView) -> CalldataBytes {
     CalldataBytes { start: bytes.start(), len: bytes.len() }
 }
 
-/// Zero-allocation 32-byte word source for fixed-width ABI wrappers.
-struct WordBytes {
-    word: u256,
-}
-
-impl Copy for WordBytes {}
-
-impl ByteSlice for WordBytes {
+impl ByteSlice for Bytes32 {
     #[inline(always)]
     fn len(self) -> usize {
         32
@@ -32,7 +24,7 @@ impl ByteSlice for WordBytes {
     #[arithmetic(unchecked)]
     #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
-        self.word << ((offset * 8) as u256)
+        self.val << ((offset * 8) as u256)
     }
 }
 
@@ -45,8 +37,8 @@ pub contract LeanXmssVerifier {
     recv Verify32 {
         Verify { key, message, ref signature } -> bool {
             lean_xmss::verify_slices(
-                public_key: WordBytes { word: key.val },
-                message: WordBytes { word: message.val },
+                public_key: key,
+                message,
                 signature: calldata(signature),
             )
         }
@@ -57,8 +49,8 @@ pub contract LeanSphincsV1Verifier {
     recv Verify32 {
         Verify { key, message, ref signature } -> bool {
             sphincs_v1::verify_slices(
-                public_key: WordBytes { word: key.val },
-                message: WordBytes { word: message.val },
+                public_key: key,
+                message,
                 signature: calldata(signature),
             )
         }
@@ -77,15 +69,25 @@ pub msg VerifySplitWords {
 }
 
 const NODE_LEN: usize = xmss_144::PUBLIC_KEY_LEN / 2
-const NODE_BITS: u256 = (NODE_LEN * 8) as u256
-const TAIL_BITS: u256 = ((xmss_144::MESSAGE_LEN - 32) * 8) as u256
+
+// Both key words and the final message word are left-aligned.
+#[inline(always)]
+fn valid_padding<const N: usize, const MESSAGE_LEN: usize>(
+    first: Bytes32,
+    second: Bytes32,
+    tail: Bytes32,
+) -> bool {
+    let node_bits = (N * 8) as u256
+    let tail_bits = ((MESSAGE_LEN - 32) * 8) as u256
+    (((first.val | second.val) << node_bits) | (tail.val << tail_bits)) == 0
+}
 
 pub contract LeanXmss144Verifier {
     recv VerifySplitWords {
         Verify { seed, root, message, tail, ref signature } -> bool {
             // The fixed 36-byte ABI passes key[0..18] (root), key[18..36] (P),
             // message[0..32], and message[32..36] in zero-padded 32-byte words.
-            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
+            if !valid_padding<NODE_LEN, { xmss_144::MESSAGE_LEN }>(first: seed, second: root, tail) {
                 return false
             }
             xmss_144::verify_slices(
@@ -115,8 +117,8 @@ fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    lean_sphincs::verify_slices<S, K, M, CalldataBytes, UNROLLED>(
-        public_key, message, signature, compact_trees: signature.start != expected_start,
+    lean_sphincs::verify_slices<S, K, M, CalldataBytes>(
+        public_key, message, signature, compact_trees: signature.start != expected_start, compact_wots: false,
     )
 }
 
@@ -133,10 +135,7 @@ fn verify_split<S: SphincsParams>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    // Two left-aligned nodes and a partial final message word.
-    let node_bits = (S::Wots::N * 8) as u256
-    let tail_bits = ((S::MESSAGE_LEN - 32) * 8) as u256
-    if (((seed.val | root.val) << node_bits) | (tail.val << tail_bits)) != 0 {
+    if !valid_padding<S::Wots::N, S::MESSAGE_LEN>(first: seed, second: root, tail) {
         return false
     }
     verify_sphincs<S, SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN>, SplitWords<32, S::MESSAGE_LEN>>(
