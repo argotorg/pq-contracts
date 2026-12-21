@@ -90,6 +90,22 @@ function checkSignatureExtent(address target, bytes memory callData, uint256 sig
     require(!ok && ret.length == 0, "short frame should revert");
 }
 
+// These calls end at the last signature byte, without ABI padding.
+// The top layer's WOTS signature ends just before its authentication path.
+function checkMovedSignature(address target, bytes memory input, uint256 authPathBytes) view {
+    (bool ok, bytes memory ret) = target.staticcall(input);
+    require(ok && ret.length == 32 && abi.decode(ret, (bool)), "moved signature rejected");
+
+    uint256 last = input.length - 1;
+    uint256[2] memory positions = [last - authPathBytes, last];
+    for (uint256 i; i < positions.length; ++i) {
+        input[positions[i]] ^= 0x01;
+        (ok, ret) = target.staticcall(input);
+        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "moved signature mutation accepted");
+        input[positions[i]] ^= 0x01;
+    }
+}
+
 contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
@@ -121,12 +137,7 @@ contract FeSphincsV2Test is SphincsV2Vectors {
             abi.encode(item.signature.length),
             item.signature
         );
-        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical bytes valid signature rejected");
-
-        nonCanonical[nonCanonical.length - 1] ^= 0x01;
-        (ok, ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical bytes mutated signature accepted");
+        checkMovedSignature(target, nonCanonical, 18 * 18);
     }
 }
 
@@ -166,12 +177,7 @@ contract FeSphincs160Test is Sphincs160Vectors {
             abi.encode(item.signature.length),
             item.signature
         );
-        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical 160 bytes valid signature rejected");
-
-        nonCanonical[nonCanonical.length - 1] ^= 0x01;
-        (ok, ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical 160 bytes mutated signature accepted");
+        checkMovedSignature(target, nonCanonical, 20 * 20);
     }
 }
 
@@ -327,12 +333,7 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
             abi.encode(seed, root, first, last, uint256(0xc0), bytes32(uint256(0xdeadbeef)), item.signature.length),
             item.signature
         );
-        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical valid signature rejected");
-
-        nonCanonical[nonCanonical.length - 1] ^= 0x01;
-        (ok, ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical mutated signature accepted");
+        checkMovedSignature(target, nonCanonical, 18 * 18);
     }
 }
 
@@ -391,11 +392,6 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
             abi.encode(seed, root, first, last, uint256(0xc0), bytes32(uint256(0xdeadbeef)), item.signature.length),
             item.signature
         );
-        (bool ok, bytes memory ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && abi.decode(ret, (bool)), "non-canonical 160 valid signature rejected");
-
-        nonCanonical[nonCanonical.length - 1] ^= 0x01;
-        (ok, ret) = target.staticcall(nonCanonical);
-        require(ok && ret.length == 32 && !abi.decode(ret, (bool)), "non-canonical 160 mutated signature accepted");
+        checkMovedSignature(target, nonCanonical, 20 * 20);
     }
 }

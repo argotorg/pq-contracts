@@ -21,10 +21,10 @@ use ingot::primitives::{
     wots_complete_compact,
 }
 
-// The compact loops keep the fallback small enough to deploy alongside
-// the unrolled verifier. Choose the implementation at compile time.
+// Both ABI paths share the unrolled WOTS function. Standalone memory
+// verification uses compact loops for both WOTS and the trees.
 pub(ingot) const UNROLLED: bool = false
-pub(ingot) const COMPACT: bool = true
+const COMPACT: bool = true
 
 // Address tags shared by both designs (primary spec §I.3, newer spec §A.3).
 const WOTS_HASH: u32 = 0
@@ -430,18 +430,18 @@ fn tree_and_leaf<S: SphincsParams>(_ digest: (u256, u256)) -> (u64, u64) {
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn verify_with_bufs<
+pub(ingot) fn verify_slices<
     S: SphincsParams,
     K: ByteSlice,
     M: ByteSlice,
     I: SignatureInput,
-    const IS_COMPACT: bool,
+    const COMPACT_WOTS: bool,
 >(
     public_key: K,
     message: M,
     signature: I,
+    compact_trees: bool,
 ) -> bool
-    uses (work: mut WorkBuf, compression: mut LeafBuf)
     where valid_sphincs<S>()
 {
     if public_key.len() != S::PUBLIC_KEY_LEN
@@ -451,6 +451,36 @@ pub(ingot) fn verify_with_bufs<
         return false
     }
 
+    var work = Scratch<S::WORK_CAPACITY>::new()
+    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
+    with (WorkBuf = mut work, LeafBuf = mut compression) {
+        // Dispatch before reading the signature so the unrolled path can
+        // fold the known calldata start into every cursor advance.
+        if compact_trees {
+            verify_with_bufs<S, K, M, I, COMPACT, COMPACT_WOTS>(public_key, message, signature)
+        } else {
+            verify_with_bufs<S, K, M, I, UNROLLED, UNROLLED>(public_key, message, signature)
+        }
+    }
+}
+
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn verify_with_bufs<
+    S: SphincsParams,
+    K: ByteSlice,
+    M: ByteSlice,
+    I: SignatureInput,
+    const COMPACT_TREES: bool,
+    const COMPACT_WOTS: bool,
+>(
+    public_key: K,
+    message: M,
+    signature: I,
+) -> bool
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+    where valid_sphincs<S>()
+{
     var cursor = signature.cursor()
     let seed = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: 0)
     let root = read_slice_digest<S::Wots::N, K>(bytes: public_key, offset: S::Wots::N)
@@ -466,9 +496,9 @@ pub(ingot) fn verify_with_bufs<
     let bottom_height: u64 = S::BOTTOM_HEIGHT.downcast_unchecked()
     var index = (tree << bottom_height) | leaf
     let keypair: u32 = leaf.downcast_unchecked()
-    if IS_COMPACT {
+    if COMPACT_TREES {
         let fors_root = recover_fors_compact<S, I::Cursor>(seed_tail, tree, keypair, digest, cursor: mut cursor)
-        return verify_layers_compact<S, I::Cursor>(
+        return verify_layers_compact<S, I::Cursor, COMPACT_WOTS>(
             seed_tail,
             leaf: fors_root,
             root,
@@ -514,11 +544,7 @@ pub(ingot) fn verify_unrolled<
 ) -> bool
     where valid_sphincs<S>()
 {
-    var work = Scratch<S::WORK_CAPACITY>::new()
-    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
-    with (WorkBuf = mut work, LeafBuf = mut compression) {
-        verify_with_bufs<S, K, M, I, UNROLLED>(public_key, message, signature)
-    }
+    verify_slices<S, K, M, I, UNROLLED>(public_key, message, signature, compact_trees: UNROLLED)
 }
 
 #[arithmetic(unchecked)]
@@ -572,7 +598,7 @@ fn recover_fors_compact<S: SphincsParams, C: ByteCursor>(
 
 #[arithmetic(unchecked)]
 #[inline(always)]
-fn verify_layers_compact<S: SphincsParams, C: ByteCursor>(
+fn verify_layers_compact<S: SphincsParams, C: ByteCursor, const COMPACT_WOTS: bool>(
     seed_tail: u256,
     leaf: Digest<S::Wots::N>,
     root: Digest<S::Wots::N>,
@@ -590,11 +616,17 @@ fn verify_layers_compact<S: SphincsParams, C: ByteCursor>(
         let (leaf_index, digest) = prepare_layer<S, C>(
             layer, height: h, index: mut index, current, cursor: mut cursor,
         )
-        let Option::Some(wots_leaf) = wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
-            digest,
-            signature: mut cursor,
-            domain: WotsDomain<S> {},
-        ) else { return false }
+        let domain = WotsDomain<S> {}
+        let leaf = if COMPACT_WOTS {
+            wots_complete_compact<S::Wots, WotsDomain<S>, C, S::PREFIX>(
+                digest, signature: mut cursor, domain,
+            )
+        } else {
+            wots_complete<S::Wots, WotsDomain<S>, C, S::PREFIX>(
+                digest, signature: mut cursor, domain,
+            )
+        }
+        let Option::Some(wots_leaf) = leaf else { return false }
 
         let tree_domain = Domain<S> {
             adrs_word_base: packed_adrs_base<S>(seed_tail, layer, tree: index, tag: TREE, keypair: 0),
@@ -618,11 +650,7 @@ pub(ingot) fn verify_compact<S: SphincsParams, M: ByteSlice>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    var work = Scratch<S::WORK_CAPACITY>::new()
-    var compression = Scratch<S::COMPRESSION_CAPACITY>::new()
-    with (WorkBuf = mut work, LeafBuf = mut compression) {
-        verify_with_bufs<S, MemSpan, M, MemSpan, COMPACT>(public_key, message, signature)
-    }
+    verify_slices<S, MemSpan, M, MemSpan, COMPACT>(public_key, message, signature, compact_trees: COMPACT)
 }
 
 pub(ingot) fn verify<S: SphincsParams>(
