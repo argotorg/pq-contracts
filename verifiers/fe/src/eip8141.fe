@@ -26,7 +26,7 @@ pub(ingot) fn verify_input<S: SphincsParams>(_ input: MemSpan) -> bool
         return false
     }
     let word = input.read_word_prefix(offset: PROTOCOL_KEY_LEN)
-    lean_sphincs::verify_compact<S, SplitWords<32, S::MESSAGE_LEN>>(
+    lean_sphincs::verify_compact<S>(
         public_key: pk,
         message: SplitWords<32, S::MESSAGE_LEN> { first: word, second: 0 },
         signature: input.tail(sig_offset),
@@ -52,7 +52,7 @@ pub(ingot) fn verify_calldata<S: SphincsParams>()
         revert_empty()
     }
 
-    let ok = lean_sphincs::verify_unrolled<S, CalldataBytes, SplitWords<32, S::MESSAGE_LEN>, CalldataBytes>(
+    let ok = lean_sphincs::verify_unrolled<S>(
         public_key,
         message: SplitWords<32, S::MESSAGE_LEN> { first: cd.word_at(PROTOCOL_KEY_LEN as u256), second: 0 },
         signature: CalldataBytes { start: sig_offset as u256, len: S::SIGNATURE_LEN },

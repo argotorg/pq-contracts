@@ -16,13 +16,11 @@ pub(ingot) struct CalldataBytes {
 impl Copy for CalldataBytes {}
 
 impl ByteSlice for CalldataBytes {
-    #[inline(always)]
     fn len(self) -> usize {
         self.len
     }
 
     #[arithmetic(unchecked)]
-    #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         CallData::new().word_at(self.start + offset as u256)
     }
@@ -70,7 +68,6 @@ impl Copy for CalldataCursor {}
 impl SignatureInput for CalldataBytes {
     type Cursor = CalldataCursor
 
-    #[inline(always)]
     fn cursor(self) -> CalldataCursor {
         CalldataCursor { offset: self.start }
     }
@@ -78,12 +75,10 @@ impl SignatureInput for CalldataBytes {
 
 impl ByteCursor for CalldataCursor {
     #[arithmetic(unchecked)]
-    #[inline(always)]
     fn advance(mut self, len: usize) {
         self.offset += len as u256
     }
 
-    #[inline(always)]
     fn peek_word(self) -> u256 {
         CallData::new().word_at(self.offset)
     }
@@ -118,13 +113,11 @@ pub(ingot) struct SplitWords<const SPLIT: usize, const TOTAL: usize> {
 impl<const SPLIT: usize, const TOTAL: usize> Copy for SplitWords<SPLIT, TOTAL> {}
 
 impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOTAL> {
-    #[inline(always)]
     fn len(self) -> usize {
         TOTAL
     }
 
     #[arithmetic(unchecked)]
-    #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         if offset == 0 {
             self.first

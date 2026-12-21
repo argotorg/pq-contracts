@@ -4,25 +4,22 @@
 use core::abi::{Abi, AbiSize}
 use std::abi::{Bytes, Bytes32, CalldataBytesView, Sol}
 use ingot::inputs::{CalldataBytes, SplitWords}
-use ingot::lean_sphincs::{self, SphincsParams, valid_sphincs}
+use ingot::lean_sphincs::{self, Layout, SphincsParams, valid_sphincs}
 use ingot::primitives::{ByteSlice, WotsParams}
 use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
 // The decoder validated the payload. Retain its calldata range for the
 // same word reads and bulk copies used by the raw protocol verifier.
-#[inline(always)]
 fn calldata(_ bytes: CalldataBytesView) -> CalldataBytes {
     CalldataBytes { start: bytes.start(), len: bytes.len() }
 }
 
 impl ByteSlice for Bytes32 {
-    #[inline(always)]
     fn len(self) -> usize {
         32
     }
 
     #[arithmetic(unchecked)]
-    #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         self.val << ((offset * 8) as u256)
     }
@@ -117,9 +114,8 @@ fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
 ) -> bool
     where valid_sphincs<S>()
 {
-    lean_sphincs::verify_slices<S, K, M, CalldataBytes>(
-        public_key, message, signature, compact_trees: signature.start != expected_start, compact_wots: false,
-    )
+    let layout = Layout::Calldata { variable_start: signature.start != expected_start }
+    lean_sphincs::verify_slices<S>(public_key, message, signature, layout)
 }
 
 // Selector, argument head, then the signature length word.
@@ -138,7 +134,7 @@ fn verify_split<S: SphincsParams>(
     if !valid_padding<S::Wots::N, S::MESSAGE_LEN>(first: seed, second: root, tail) {
         return false
     }
-    verify_sphincs<S, SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN>, SplitWords<32, S::MESSAGE_LEN>>(
+    verify_sphincs<S>(
         public_key: SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN> { first: seed.val, second: root.val },
         message: SplitWords<32, S::MESSAGE_LEN> { first: message.val, second: tail.val },
         signature,
@@ -213,7 +209,7 @@ const BYTES_SIGNATURE_START: u256 = BYTES_HEAD_END + 2 * (32 + 64) + 32
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            verify_sphincs<sphincs_v2::Parameters, CalldataBytes, CalldataBytes>(
+            verify_sphincs<sphincs_v2::Parameters>(
                 public_key: calldata(key),
                 message: calldata(message),
                 signature: calldata(signature),
