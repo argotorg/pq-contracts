@@ -1,0 +1,76 @@
+# Compilers and runtimes, each pinned to one commit of a public branch.
+#
+#   kind      compiler, runtime, or tool (an outside program a case drives)
+#   repo      the public repository the commit is fetched from
+#   branch    the branch the commit is on; `pqai check --remote` confirms the
+#             commit is reachable from it, and `pqai drift` reports newer heads
+#   commit    the full commit
+#   build     how to build it from a checkout of the commit: `run` is a shell
+#             command, `bin` the resulting binary, `toolchain` rust or go;
+#             a component without `build` is declared but not built yet
+#   uses      other components this one is built with, and the commit it pins
+#             (a Cargo.lock or toolchain file); `pqai check --remote` compares
+#             the declared commit with the pinned one
+#
+# How a profile is selected on each component's command line is part of the
+# profile (profiles/*.toml, table `select`).
+
+[component.solc]
+kind = "compiler"
+title = "Classic Solidity with frame transactions"
+repo = "https://github.com/micahscopes/solidity"
+branch = "frames-pqai-latest"
+commit = "cb370db8ee625f86cf641b9eb0dc444c12011c50"
+
+[component.fe]
+kind = "compiler"
+title = "Fe with frame transactions"
+repo = "https://github.com/micahscopes/fe"
+branch = "frames-pqai-latest"
+commit = "477932ad0900e6ed526693abe3eab4a1ca135821"
+uses = { sonatina = { file = "Cargo.lock", package = "sonatina-ir" } }
+build = { run = "cargo build --release --locked -p fe", bin = "target/release/fe", toolchain = "rust" }
+
+[component.solcore]
+kind = "compiler"
+title = "Core Solidity with frame transactions"
+repo = "https://github.com/micahscopes/solcore-rs"
+branch = "frames-pqai-latest"
+commit = "ac774690265e3aabeb56a81263a8addb446c2dfd"
+uses = { sonatina = { file = "Cargo.lock", package = "sonatina-ir" } }
+
+[component.sonatina]
+kind = "compiler"
+title = "Sonatina backend with frame transactions"
+repo = "https://github.com/micahscopes/sonatina"
+branch = "frames-pqai-latest"
+commit = "b4e168c42d67b7649020cd0af5decd03e62f901f"
+
+[component.fevm]
+kind = "runtime"
+title = "fevm, an EVM written in Fe, with composable proposal pins"
+repo = "https://github.com/micahscopes/fevm"
+branch = "frames-pqai-latest"
+commit = "1a244ff14d0477d657f549fc82ad5f4c598bf078"
+
+[component.evmone]
+kind = "runtime"
+title = "evmone with frame transactions"
+repo = "https://github.com/micahscopes/evmone"
+branch = "frames-pqai-latest"
+commit = "cf5b77a60bf61300c61018f8bc1ea4ac8cd2a6e0"
+
+[component.hevm]
+kind = "runtime"
+title = "hevm with frame transactions"
+repo = "https://github.com/micahscopes/hevm"
+branch = "frames-pqai-latest"
+commit = "10e9b17614babde61cdb4c6b71228ba74dbfdc5a"
+
+[component.spamoor]
+kind = "tool"
+title = "spamoor, the ethpandaops load generator (release v1.2.6)"
+repo = "https://github.com/ethpandaops/spamoor"
+branch = "master"
+commit = "e6bc9fb7deef1cdc728b9ece3b75bfb42b5c7f7b"
+build = { run = "CGO_ENABLED=1 CGO_CFLAGS='-O2 -D__BLST_PORTABLE__' go build -tags=with_blob_v1,ckzg -o bin/spamoor ./cmd/spamoor", bin = "bin/spamoor", toolchain = "go" }

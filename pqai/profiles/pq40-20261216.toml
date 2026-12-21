@@ -1,0 +1,21 @@
+# Variable-length claims with the 40-byte signing hash and the 40-byte
+# leanSPHINCS verifier, as the open pull requests stood on 2026-12-16. This is
+# what the frames-pqai-latest branches implement. fevm pin: Pq40.
+description = "40-byte signing and verification over variable claims (EIPs #12930, #12931, #12932 on 2026-12-16)"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-2a8d5a46",
+  "eip7851-3e077bf4",
+  "eip8151-78597b80",
+  "eip8483-05c188b0",
+  "pr12930-f052d78b",
+  "pr12931-3930777c",
+  "pr12932-ee55b436",
+]
+
+[select]
+solc = "--experimental --evm-version bogota+12930+12931+12932"
+fe = "--evm-version bogota+12930+12931+12932"
+solcore = "--evm-version bogota+12930+12931+12932"
+fevm = "--fork bogota+12930+12931+12932"

@@ -1,0 +1,54 @@
+# Test cases, by layer. Each case is a script that `pqai run` starts once per
+# profile and parameter set, with the profile and pins in its environment
+# (see README.md, "Writing a case").
+#
+#   layer     compile (source to bytecode), execute (bytecode on a local
+#             runtime) or network (transactions on a live network)
+#   status    active, or planned (declared so the slot is visible; not run)
+#   profiles  the profiles the case applies to
+#   needs     components whose binaries the case uses
+#   tools     programs the case expects on PATH (foundry)
+#   each      parameter sets; the case runs once per set
+#   run       the script, relative to this file
+
+[[case]]
+id = "compile/account-fe"
+layer = "compile"
+status = "active"
+description = "Fe compiles the lean account to the committed runtime bytecode"
+profiles = ["hegota-devnet-0"]
+needs = ["fe"]
+run = "cases/compile/account-fe.sh"
+
+[[case]]
+id = "execute/mixed-signatures"
+layer = "execute"
+status = "planned"
+description = "fevm, evmone and hevm run the mixed secp256k1 and leanSPHINCS transaction against each compiler's account"
+profiles = ["pq40-20261216"]
+needs = ["fevm", "evmone", "hevm"]
+run = "cases/execute/mixed-signatures.sh"
+
+[[case]]
+id = "network/account-deploy"
+layer = "network"
+status = "active"
+description = "Each committed account build deploys on the network with the expected runtime code"
+profiles = ["hegota-devnet-0"]
+tools = ["foundry"]
+run = "cases/network/account-deploy.sh"
+each = [
+  { build = "account/solidity/build/LeanAccount.viair-opt" },
+  { build = "account/fe/build/lean_account.sonatina-o2" },
+  { build = "account/core-solidity/build/lean_account.sonatina-o2" },
+  { build = "account/core-solidity/build/lean_account.yul-o2" },
+]
+
+[[case]]
+id = "network/frametx-lean"
+layer = "network"
+status = "active"
+description = "The devnet load generator sends one leanSPHINCS frame transaction from a fresh account"
+profiles = ["hegota-devnet-0"]
+needs = ["spamoor"]
+run = "cases/network/frametx-lean.sh"

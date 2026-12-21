@@ -1,0 +1,25 @@
+# The execution scope of the public hegota-devnet-0 network. Frozen: it changes
+# only if the network does. fevm pin: HegotaDevnet0.
+description = "hegota-devnet-0, the first Hegota test network"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-4ac9c0fd",
+  "eip7851-3e077bf4",
+  "eip8151-78597b80",
+  "eip8483-05c188b0",
+]
+
+# What each component calls this profile.
+[select]
+solc = "--experimental --evm-version bogota"
+fe = "--evm-version bogota"
+solcore = "--evm-version bogota"
+fevm = "--fork hegota-devnet-0"
+
+[network]
+chain_id = 705632405
+rpc = "https://rpc.hegota-devnet-0.ethpandaops.io"
+explorer = "https://dora.hegota-devnet-0.ethpandaops.io"
+# The GitHub environment whose secret FUNDER_KEY pays for network cases.
+environment = "devnet"

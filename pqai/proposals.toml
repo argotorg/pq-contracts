@@ -1,0 +1,117 @@
+# Proposal revisions: each entry is one EIP text, or one open EIPs pull request,
+# at one commit of github.com/ethereum/EIPs.
+#
+#   eip       the EIP number, or the pull request number for an open pull request
+#   pr        set for an open pull request; the revision is its head commit
+#   commit    the full commit of ethereum/EIPs
+#   amends    for a pull request, the EIP whose text it changes
+#   requires  other proposals (by number) that must be in the same profile
+#   opcodes   opcodes the revision assigns
+#
+# A profile may hold one revision per number. Two revisions that assign the
+# same opcode cannot be in one profile; `pqai check` derives that from
+# `opcodes`, as fevm does from its Proposal declarations
+# (ingots/evm/src/fork.fe on the frames-pqai-latest branch).
+
+[revision.eip8141-4ac9c0fd]
+eip = 8141
+commit = "4ac9c0fd0002975c199cfdecc49f9c025d036bd6"
+title = "Frame transactions, as run by hegota-devnet-0"
+opcodes = ["0xaa", "0xb0", "0xb1", "0xb2", "0xb3", "0xb4"]
+
+[revision.eip8141-2a8d5a46]
+eip = 8141
+commit = "2a8d5a46622e01fe04eb602965c33fdd1cc6d57f"
+title = "Frame transactions, leanSPHINCS of ethereum/lean-sphincs"
+opcodes = ["0xaa", "0xb0", "0xb1", "0xb2", "0xb3", "0xb4"]
+
+[revision.eip8141-c1f411a6]
+eip = 8141
+commit = "c1f411a6865502735085d31db56703b33103ff21"
+title = "Frame transactions, master on 2026-12-19 (variable claims, 40-byte SHAKE256 signing hash)"
+opcodes = ["0xaa", "0xb0", "0xb1", "0xb2", "0xb3", "0xb4"]
+
+[revision.eip7851-3e077bf4]
+eip = 7851
+commit = "3e077bf4a72708a04cf0afeb98eabf66eeabe190"
+title = "SETSELFDELEGATE, as run by hegota-devnet-0"
+opcodes = ["0xa7"]
+
+[revision.eip7851-d108f5a9]
+eip = 7851
+commit = "d108f5a94fb08c857cedf548c426454b8eafeabf"
+title = "SETSELFDELEGATE, master on 2026-12-17 (allowed in initcode)"
+opcodes = ["0xa7"]
+
+[revision.eip8151-78597b80]
+eip = 8151
+commit = "78597b809ff30dec636687e60885710b3d227972"
+title = "Account-code-restricted ECRECOVER, as run by hegota-devnet-0"
+
+[revision.eip8151-bc465314]
+eip = 8151
+commit = "bc465314a94ae1d9986c557429ba2dd45d0d3f9b"
+title = "Account-code-restricted ECRECOVER, master on 2026-12-19"
+
+[revision.eip8483-05c188b0]
+eip = 8483
+commit = "05c188b0d3a1181b7c2d24331ce8cf2db4089c1a"
+title = "Post-quantum validator registration, as run by hegota-devnet-0"
+
+[revision.eip8483-113fd339]
+eip = 8483
+commit = "113fd3392a07ea82caefceed53ace32b2ae64f8f"
+title = "Post-quantum validator registration, master on 2026-12-18"
+
+[revision.eip8298-43032fdb]
+eip = 8298
+commit = "43032fdb1a08b3b2dadafeb96402a3ff0b879d39"
+title = "SETCODEFROM"
+opcodes = ["0xa7"]
+
+[revision.eip7906-7188434f]
+eip = 7906
+commit = "7188434ff8a816c192663fb8b150ae344ad52fa3"
+title = "Transaction tracing, PROOF frame mode"
+
+[revision.eip8250-247fb3ff]
+eip = 8250
+commit = "247fb3ff622b0f7b652bdfcb8d58d20170b51e89"
+title = "Keyed nonces"
+
+[revision.pr12930-f052d78b]
+eip = 12930
+pr = 12930
+amends = 8141
+commit = "f052d78b3e4ac2a1c7dda044500b3e1630585219"
+title = "Variable-length keys and messages in proof frames (closed; included in EIP-8141 by #12931)"
+
+[revision.pr12931-3930777c]
+eip = 12931
+pr = 12931
+amends = 8141
+commit = "3930777c446a076a55a6c792e18e6db9c5dfd8a6"
+title = "40-byte canonical signing hash (merged 2026-12-17)"
+requires = [12930, 12932]
+
+[revision.pr12932-ee55b436]
+eip = 12932
+pr = 12932
+amends = 8141
+commit = "ee55b43689c992616afdf5c4f83bf369ebd63d88"
+title = "leanSPHINCS verifies 40-byte messages without padding"
+requires = [12931]
+
+[revision.pr12845-03f379c3]
+eip = 12845
+pr = 12845
+amends = 8141
+commit = "03f379c364f705432c408e9352f80084d3802e33"
+title = "SSZ transactions and receipts with tree hashes"
+
+[revision.pr12907-81110233]
+eip = 12907
+pr = 12907
+amends = 8141
+commit = "81110233236bafa5768d27bcaadb16220c03dba1"
+title = "Approval scope flags only in VERIFY frames"

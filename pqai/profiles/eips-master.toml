@@ -1,0 +1,14 @@
+# The proposal texts on ethereum/EIPs master. No component implements this yet:
+# it is the target the other profiles are measured against. `pqai drift`
+# reports when master moves past these revisions.
+description = "EIP master texts as last reviewed"
+status = "target"
+base = "amsterdam"
+revisions = [
+  "eip8141-c1f411a6",
+  "eip7851-d108f5a9",
+  "eip8151-bc465314",
+  "eip8483-113fd339",
+]
+
+[select]

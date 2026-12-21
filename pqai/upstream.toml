@@ -1,0 +1,40 @@
+# What `pqai drift` watches upstream, beyond what it derives from the other
+# files. Derived watches: the master history of every EIP named in
+# proposals.toml, the state and head of every pull request named there, and
+# the branch head of every component. The results are written to
+# upstream.lock; the scheduled workflow opens a pull request when it changes.
+#
+#   kind = "branch"   the head commit of a branch
+#   kind = "path"     the latest commit on a branch that touches a path
+#   kind = "release"  the newest release whose tag starts with a prefix
+
+[[watch]]
+id = "execution-specs/hegota-devnet-0"
+kind = "branch"
+repo = "ethereum/execution-specs"
+branch = "devnets/hegota/0"
+
+[[watch]]
+id = "execution-specs/bogota"
+kind = "branch"
+repo = "ethereum/execution-specs"
+branch = "forks/bogota"
+
+[[watch]]
+id = "execution-specs/tests-hegota-devnet"
+kind = "release"
+repo = "ethereum/execution-specs"
+prefix = "tests-hegota-devnet@"
+
+[[watch]]
+id = "lean-sphincs"
+kind = "branch"
+repo = "ethereum/lean-sphincs"
+branch = "main"
+
+[[watch]]
+id = "spamoor/frametx-lean"
+kind = "path"
+repo = "ethpandaops/spamoor"
+branch = "master"
+path = "scenarios/frametx-lean"
