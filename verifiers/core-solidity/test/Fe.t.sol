@@ -42,9 +42,61 @@ contract FeSphincsV1Test is SphincsV1Vectors {
     }
 }
 
+// Reversing the two equally padded tails leaves the signature at 0x144.
+// Its start says nothing about the addresses or lengths of the other fields.
+function checkReorderedTails(address target, VerifierVectors.Vector memory item) view {
+    bytes memory callData =
+        abi.encodeWithSignature("verify(bytes,bytes,bytes)", item.message, item.key, item.signature);
+    assembly ("memory-safe") {
+        // Skip the in-memory length and selector. Swap only the two head offsets.
+        let head := add(callData, 36)
+        let first := mload(head)
+        mstore(head, mload(add(head, 32)))
+        mstore(add(head, 32), first)
+    }
+    (bool ok, bytes memory ret) = target.staticcall(callData);
+    require(ok && abi.decode(ret, (bool)), "reordered tails rejected");
+
+    // Shorten each decoded field independently without moving the signature.
+    for (uint256 i; i < 2; ++i) {
+        uint256 tail;
+        assembly ("memory-safe") {
+            let head := add(callData, 36)
+            tail := add(head, mload(add(head, mul(i, 32))))
+            mstore(tail, sub(mload(tail), 1))
+        }
+        (ok, ret) = target.staticcall(callData);
+        require(ok && !abi.decode(ret, (bool)), "wrong field length");
+        assembly ("memory-safe") {
+            mstore(tail, add(mload(tail), 1))
+        }
+    }
+}
+
+function checkFixedExtent(address target, bytes memory callData, uint256 signatureLength) view {
+    // A final bytes tail may end immediately after its data.
+    uint256 end = 4 + 5 * 32 + 32 + signatureLength;
+    require(end <= callData.length);
+    assembly ("memory-safe") {
+        mstore(callData, end)
+    }
+    (bool ok, bytes memory ret) = target.staticcall(callData);
+    require(ok && abi.decode(ret, (bool)), "unpadded payload rejected");
+
+    assembly ("memory-safe") {
+        mstore(callData, sub(end, 1))
+    }
+    (ok, ret) = target.staticcall(callData);
+    require(!ok && ret.length == 0, "short frame should revert");
+}
+
 contract FeSphincsV2Test is SphincsV2Vectors {
     function deploySphincsV2() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BytesVerifier");
+    }
+
+    function testSphincsV2BytesReorderedTails() public {
+        checkReorderedTails(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false));
     }
 
     function testSphincsV2BytesNonCanonicalOffset() public {
@@ -82,6 +134,10 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
 contract FeSphincs160Test is Sphincs160Vectors {
     function deploySphincs160() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BytesVerifier");
+    }
+
+    function testSphincs160BytesReorderedTails() public {
+        checkReorderedTails(deploySphincs160(), vector(fixtureFunctions("sphincs_160"), 0, false));
     }
 
     function testSphincs160BytesNonCanonicalOffset() public {
@@ -247,6 +303,11 @@ contract FeSphincsV2FixedTest is SphincsV2Vectors {
         }
     }
 
+    function testSphincsV2FixedExtent() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
+        checkFixedExtent(deploySphincsV2(), verifyCall(item), item.signature.length);
+    }
+
     function testSphincsV2NonCanonicalOffset() public {
         address target = deploySphincsV2();
         Vector memory item = vector(fixtureFunctions("sphincs_v2"), 0, false);
@@ -304,6 +365,11 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
             bytes32 dirtyLast = (mask & 4) != 0 ? (last | bytes32(uint256(1))) : last;
             require(!verifier.verify(dirtySeed, dirtyRoot, first, dirtyLast, item.signature), "dirty padding accepted");
         }
+    }
+
+    function testSphincs160FixedExtent() public {
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        checkFixedExtent(deploySphincs160(), verifyCall(item), item.signature.length);
     }
 
     function testSphincs160NonCanonicalOffset() public {
