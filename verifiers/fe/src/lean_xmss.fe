@@ -320,11 +320,7 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
         message,
     )
 
-    var step = if X::WORK_HAS_SEED_AFTER_HMSG {
-        hmsg.into_step_phase_with_work_seed(seed)
-    } else {
-        hmsg.into_step_phase(seed)
-    }
+    var step = hmsg.into_step_phase_if<X::WORK_HAS_SEED_AFTER_HMSG>(seed)
     step.with_steps(XmssStepOp<X, S::Cursor> {
         seed,
         root,

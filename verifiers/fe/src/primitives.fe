@@ -15,6 +15,17 @@ pub(ingot) trait ByteSlice {
     /// to 32 bytes. Bytes past the end of `self` are unspecified. Caller has
     /// validated input lengths.
     fn read_word_prefix(self, offset: usize) -> u256
+
+    /// Copy `len` bytes (`32 <= len <= 64`) into `work[offset..offset + len]`.
+    #[inline(always)]
+    fn push_into_work(self, offset: usize, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset, value: self.read_word_prefix(offset: 0))
+        if len > 32 {
+            work.write_word(offset: offset + 32, value: self.read_word_prefix(offset: 32))
+        }
+    }
 }
 
 /// Check the full signature length before creating a sequential reader.
@@ -198,7 +209,6 @@ impl<const CAP: usize> Scratch<CAP> {
         unsafe { self.buf.span().read_be_unchecked<u256>(offset) }
     }
 
-    #[inline(always)]
     pub(ingot) fn ptr_at(mut self, offset: usize) -> *u8 {
         ptr::offset_bytes(self.buf.ptr(), offset)
     }
@@ -278,15 +288,19 @@ impl<const WORK_CAP: usize, const LEAF_CAP: usize> HMsgPhase<WORK_CAP, LEAF_CAP>
         StepPhase { work, compression }
     }
 
-    /// Transition when `H_msg` already left `seed` at `work[0..N]`.
+    /// Transition when `H_msg` may already have left `seed` at `work[0..N]`.
     #[inline(always)]
-    pub(ingot) fn into_step_phase_with_work_seed<const N: usize>(
+    pub(ingot) fn into_step_phase_if<const WORK_HAS_SEED: bool, const N: usize>(
         own self,
         seed: Digest<N>,
     ) -> StepPhase<WORK_CAP, LEAF_CAP> {
+        var work = self.work
         var compression = self.compression
+        if !WORK_HAS_SEED {
+            work.write_digest(offset: 0, value: seed)
+        }
         compression.write_digest(offset: 0, value: seed)
-        StepPhase { work: self.work, compression }
+        StepPhase { work, compression }
     }
 }
 
@@ -362,10 +376,8 @@ impl Preimage {
     pub(ingot) fn push_message<M: ByteSlice>(mut self, _ message: M, len: usize)
         uses (work: mut WorkBuf)
     {
-        self.push_word(message.read_word_prefix(offset: 0), len: 32)
-        if len > 32 {
-            self.push_word(message.read_word_prefix(offset: 32), len: len - 32)
-        }
+        message.push_into_work(offset: self.len, len)
+        self.len += len
     }
 
     /// Push a compile-time packed FIPS 205 domain frame `0x00 || len || context`.
@@ -433,7 +445,6 @@ impl<const CAP: usize> WorkBuf for Scratch<CAP> {
         self.write_byte(offset, value)
     }
 
-    #[inline(always)]
     fn ptr_at(mut self, offset: usize) -> *u8 {
         ptr::offset_bytes(self.buf.ptr(), offset)
     }
@@ -653,10 +664,9 @@ pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
 {
     // The full-word store can overlap the other slot. Copy the sibling
     // last so that exactly N bytes of each child enter the hash.
-    let side = right_bit * N
-    let node_off = offset + side
+    let node_off = offset + right_bit * N
     work.write_word(offset: node_off, value: node.raw)
-    let sib_off = offset + N - side
+    let sib_off = (offset + offset + N) - node_off
     sibling.copy_next(dest: work.ptr_at(offset: sib_off), len: N)
 }
 
@@ -870,11 +880,23 @@ pub(ingot) fn wots_leaf_inline<W: WotsParams, const COMPRESSION_OFFSET: usize, H
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
+    if W::BULK_STAGE_SIG && W::NIBBLE_LANES {
+        let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
+        var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
+        #[unroll]
+        for chain in 0..W::CHAINS {
+            chains.complete(chain, digit: digits.at(chain), domain)
+        }
+        return Option::Some(chains.finish())
+    }
+    if wots_digit_sum<W>(digest) != W::TARGET_SUM { return Option::None }
+    let word = wots_normalize_digits<W>(digest)
     var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
     #[unroll]
     for chain in 0..W::CHAINS {
-        chains.complete(chain, digit: digits.at(chain), domain)
+        let aligned = word << ((chain * W::DIGIT_BITS) as u256)
+        let digit: usize = (aligned >> ((256 - W::DIGIT_BITS) as u256)).downcast_truncate()
+        chains.complete(chain, digit, domain)
     }
     Option::Some(chains.finish())
 }
@@ -887,7 +909,13 @@ fn wots_leaf<W: WotsParams, const COMPRESSION_OFFSET: usize, H: ChainStep<W::N>,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    wots_leaf_inline<W, COMPRESSION_OFFSET>(digest, signature, domain)
+    let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
+    var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
+    #[unroll]
+    for chain in 0..W::CHAINS {
+        chains.complete(chain, digit: digits.at(chain), domain)
+    }
+    Option::Some(chains.finish())
 }
 
 /// Rolled WOTS+C completion for standalone compact verifiers.

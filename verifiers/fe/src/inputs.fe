@@ -6,7 +6,7 @@ use core::abi::ByteSource
 use core::codec::ByteSeq
 use core::num::IntDowncast
 use std::evm::CallData
-use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput}
+use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput, WorkBuf}
 
 /// A range in calldata. Construct only after checking its extent.
 pub(ingot) struct CalldataBytes {
@@ -24,6 +24,23 @@ impl ByteSlice for CalldataBytes {
     #[arithmetic(unchecked)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         CallData::new().word_at(self.start + offset as u256)
+    }
+
+    #[inline(always)]
+    fn push_into_work(self, offset: usize, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        if len > 32 {
+            unsafe {
+                CallData::new().copy_to_memory_unchecked(
+                    dest: work.ptr_at(offset),
+                    src_offset: self.start,
+                    len: len as u256,
+                )
+            }
+        } else {
+            work.write_word(offset, value: self.read_word_prefix(offset: 0))
+        }
     }
 }
 
