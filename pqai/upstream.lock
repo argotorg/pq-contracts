@@ -1,0 +1,103 @@
+# Written by `pqai drift --write`. Do not edit.
+
+[eip.7851]
+commit = "d108f5a94fb08c857cedf548c426454b8eafeabf"
+date = "2026-12-17T21:04:20Z"
+title = "Update EIP-7851: include ERC-7562 deployment frame in mempool exception"
+
+[eip.7906]
+commit = "7188434ff8a816c192663fb8b150ae344ad52fa3"
+date = "2026-12-05T14:18:42Z"
+title = "Update EIP-7906: Add `PROOF` frame mode (#12714)"
+
+[eip.8141]
+commit = "c1f411a6865502735085d31db56703b33103ff21"
+date = "2026-12-19T21:53:09Z"
+title = "Update EIP-8141: transaction hash without proofs"
+
+[eip.8151]
+commit = "bc465314a94ae1d9986c557429ba2dd45d0d3f9b"
+date = "2026-12-19T18:57:21Z"
+title = "Update EIP-8151: illustrate the per-address pending transaction limit"
+
+[eip.8250]
+commit = "c1f411a6865502735085d31db56703b33103ff21"
+date = "2026-12-19T21:53:09Z"
+title = "Update EIP-8141: transaction hash without proofs"
+
+[eip.8298]
+commit = "43032fdb1a08b3b2dadafeb96402a3ff0b879d39"
+date = "2026-12-08T10:17:12Z"
+title = "Update EIP-8298: Disallow SETCODEFROM in DELEGATECALL and CALLCODE frames"
+
+[eip.8483]
+commit = "113fd3392a07ea82caefceed53ace32b2ae64f8f"
+date = "2026-12-18T14:02:19Z"
+title = "Update EIP-8483: add a fixed BAL allowance for system items"
+
+[pr.12845]
+state = "open"
+head = "c3fefb29439e41d6c278ed60683b688477a14c8b"
+updated = "2026-12-20T20:01:33Z"
+
+[pr.12907]
+state = "open"
+head = "81110233236bafa5768d27bcaadb16220c03dba1"
+updated = "2026-12-19T12:07:55Z"
+
+[pr.12930]
+state = "closed"
+head = "f052d78b3e4ac2a1c7dda044500b3e1630585219"
+updated = "2026-12-17T21:17:31Z"
+
+[pr.12931]
+state = "merged"
+head = "3930777c446a076a55a6c792e18e6db9c5dfd8a6"
+updated = "2026-12-17T10:06:19Z"
+
+[pr.12932]
+state = "open"
+head = "4cebdca7c381465dfe83f761be46786e8c63489c"
+updated = "2026-12-18T08:55:53Z"
+
+[component.evmone]
+head = "cf5b77a60bf61300c61018f8bc1ea4ac8cd2a6e0"
+
+[component.fe]
+head = "477932ad0900e6ed526693abe3eab4a1ca135821"
+
+[component.fevm]
+head = "1a244ff14d0477d657f549fc82ad5f4c598bf078"
+
+[component.hevm]
+head = "10e9b17614babde61cdb4c6b71228ba74dbfdc5a"
+
+[component.solc]
+head = "cb370db8ee625f86cf641b9eb0dc444c12011c50"
+
+[component.solcore]
+head = "ac774690265e3aabeb56a81263a8addb446c2dfd"
+
+[component.sonatina]
+head = "b4e168c42d67b7649020cd0af5decd03e62f901f"
+
+[component.spamoor]
+head = "f1cc923d72bbf1ac3c51ec97bcd433add5e3ee00"
+
+[watch."execution-specs/bogota"]
+commit = "10b6ce9c664e44099bca63387faf88504fa68e1f"
+
+[watch."execution-specs/hegota-devnet-0"]
+commit = "f3ca78c8393dc172aa26a4bce905dd209c48f240"
+
+[watch."execution-specs/tests-hegota-devnet"]
+commit = "58942c65b3f1e13b4fc513d5a0b0ab22455ae252"
+tag = "tests-hegota-devnet@v0.1.0"
+published = "2026-12-11T20:56:49Z"
+
+[watch.lean-sphincs]
+commit = "8cc0d76056d9a102bb08fd245d96bb08e77b3e0a"
+
+[watch."spamoor/frametx-lean"]
+commit = "580f5b78ac91ea7cbd36cb3bfd2c4f5c304e8576"
+date = "2026-12-11T09:22:17Z"
