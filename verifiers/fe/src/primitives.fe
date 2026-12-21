@@ -901,6 +901,7 @@ pub(ingot) fn wots_leaf_inline<W: WotsParams, const COMPRESSION_OFFSET: usize, H
     Option::Some(chains.finish())
 }
 
+#[arithmetic(unchecked)]
 #[inline(never)]
 fn wots_leaf<W: WotsParams, const COMPRESSION_OFFSET: usize, H: ChainStep<W::N>, C: ByteCursor>(
     digest: Digest<W::N>,
@@ -909,11 +910,23 @@ fn wots_leaf<W: WotsParams, const COMPRESSION_OFFSET: usize, H: ChainStep<W::N>,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
+    if W::BULK_STAGE_SIG && W::NIBBLE_LANES {
+        let Option::Some(digits) = WotsDigits<W>::decode(digest) else { return Option::None }
+        var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
+        #[unroll]
+        for chain in 0..W::CHAINS {
+            chains.complete(chain, digit: digits.at(chain), domain)
+        }
+        return Option::Some(chains.finish())
+    }
+    if wots_digit_sum<W>(digest) != W::TARGET_SUM { return Option::None }
+    let word = wots_normalize_digits<W>(digest)
     var chains = WotsChains<W, C, COMPRESSION_OFFSET>::new(signature)
     #[unroll]
     for chain in 0..W::CHAINS {
-        chains.complete(chain, digit: digits.at(chain), domain)
+        let aligned = word << ((chain * W::DIGIT_BITS) as u256)
+        let digit: usize = (aligned >> ((256 - W::DIGIT_BITS) as u256)).downcast_truncate()
+        chains.complete(chain, digit, domain)
     }
     Option::Some(chains.finish())
 }
