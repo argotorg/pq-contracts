@@ -6,6 +6,8 @@ Every implementation passes the reference vectors and mutation sets, including t
 
 Foundry replays the [Fe vectors](fe/src/) and their mutations, and measures one accepting warm call per build on Osaka. The upstream reference uses its fixed-width key and message ABI; the variable-length verifiers also check short keys and messages, and the two protocol verifiers check their respective 5,746-byte and 6,876-byte frames.
 
+The Fe build requires `ref` bindings in `recv` and `CalldataBytesView.start()` from [Fe #2174](https://github.com/argotorg/fe/pull/2174). The ABI messages use ordinary `Bytes` fields. Receivers borrow their payloads directly from calldata.
+
 Run from the repository root with `solc 0.8.39` (required by the unmodified `reference/sphincs-160/LeanSphincs.sol` pragma). For Core Solidity, set `SOLCORE_STD` to the compiler's standard-library directory.
 
 ```sh

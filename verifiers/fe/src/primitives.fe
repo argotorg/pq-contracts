@@ -17,28 +17,66 @@ pub(ingot) trait ByteSlice {
     fn read_word_prefix(self, offset: usize) -> u256
 }
 
-/// Sequential read-only cursor over a validated signature byte sequence.
-/// Stepping the cursor in place avoids recomputing `base + offset + i * N`
-/// inside hot loops and keeps a single word live over EVM calldata.
-pub(ingot) trait ByteCursor: Copy {
-    fn len(self) -> usize
-    fn read_word_prefix(self) -> u256
-    fn copy_to_memory(self, dest: *u8, len: usize)
-    fn advance(self, delta: usize) -> Self
+/// Check the full signature length before creating a sequential reader.
+pub(ingot) trait SignatureInput: ByteSlice {
+    type Cursor: ByteCursor
+    fn cursor(self) -> Self::Cursor
 }
 
-/// In-memory byte cursor for native tests and `MemSpan` library callers.
+/// The verifier validates the signature layout once. Reads use the high
+/// bytes of each word, and only the requested field width is consumed.
+pub(ingot) trait ByteCursor: Copy {
+    fn advance(mut self, len: usize)
+    /// Up to 32 bytes at the current position, with unspecified trailing bytes.
+    fn peek_word(self) -> u256
+    /// Copy exactly len bytes to a writable range and consume them.
+    fn copy_next(mut self, dest: *u8, len: usize)
+
+    /// Append up to one word to a padded preimage. Only the requested
+    /// prefix belongs to the field, even though the store spans 32 bytes.
+    #[inline(always)]
+    fn write_next_word(mut self, offset: usize, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset, value: self.peek_word())
+        self.advance(len)
+    }
+
+    #[inline(always)]
+    fn take_be_u32(mut self) -> u32 {
+        let value: u32 = (self.peek_word() >> 224).downcast_truncate()
+        self.advance(len: 4)
+        value
+    }
+
+    #[inline(always)]
+    fn take_digest<const N: usize>(mut self) -> Digest<N> {
+        let value = Digest<N>::from_raw(raw: self.peek_word())
+        self.advance(len: N)
+        value
+    }
+}
+
+/// Memory reads must respect the end of the span, even for a partial word.
 pub(ingot) struct MemCursor {
     ptr: *u8,
-    len: usize,
+    remaining: usize,
 }
 
 impl Copy for MemCursor {}
 
-impl MemCursor {
+impl SignatureInput for MemSpan {
+    type Cursor = MemCursor
+
     #[inline(always)]
-    pub(ingot) fn from_span(span: MemSpan) -> Self {
-        Self { ptr: span.ptr(), len: span.len() }
+    fn cursor(self) -> MemCursor {
+        MemCursor { ptr: self.ptr(), remaining: self.len() }
+    }
+}
+
+impl MemCursor {
+    pub(ingot) fn remaining(self) -> usize {
+        self.remaining
     }
 }
 
@@ -75,30 +113,23 @@ impl ByteSlice for MemSpan {
 
 impl ByteCursor for MemCursor {
     #[inline(always)]
-    fn len(self) -> usize {
-        self.len
+    fn advance(mut self, len: usize) {
+        self.remaining -= len
+        self.ptr = ptr::offset_bytes(self.ptr, len)
     }
 
     #[inline(always)]
-    fn read_word_prefix(self) -> u256 {
-        let span = unsafe { MemSpan::from_raw_parts(ptr: self.ptr, len: self.len) }
+    fn peek_word(self) -> u256 {
+        let span = unsafe { MemSpan::from_raw_parts(ptr: self.ptr, len: self.remaining) }
         span.read_word_prefix(offset: 0)
     }
 
-    #[arithmetic(unchecked)]
     #[inline(always)]
-    fn copy_to_memory(self, dest: *u8, len: usize) {
+    fn copy_next(mut self, dest: *u8, len: usize) {
+        let src = self.ptr
+        self.advance(len)
         for i in 0..len {
-            unsafe { *ptr::offset_bytes(dest, i) = *ptr::offset_bytes(self.ptr, i) }
-        }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn advance(self, delta: usize) -> Self {
-        Self {
-            ptr: ptr::offset_bytes(self.ptr, delta),
-            len: self.len - delta,
+            unsafe { *ptr::offset_bytes(dest, i) = *ptr::offset_bytes(src, i) }
         }
     }
 }
@@ -136,11 +167,6 @@ impl<const N: usize> Eq for Digest<N> {
 #[inline(always)]
 pub(ingot) fn read_slice_digest<const N: usize, B: ByteSlice>(bytes: B, offset: usize) -> Digest<N> {
     Digest<N>::from_raw(raw: bytes.read_word_prefix(offset))
-}
-
-#[inline(always)]
-pub(ingot) fn read_cursor_digest<const N: usize, C: ByteCursor>(cursor: C) -> Digest<N> {
-    Digest<N>::from_raw(raw: cursor.read_word_prefix())
 }
 
 /// Fixed-capacity reusable preimage buffer with one trailing word of slack so
@@ -201,6 +227,64 @@ pub(ingot) trait WorkBuf {
     fn keccak(self, len: usize) -> u256
 }
 
+/// Append fields in wire order to the current WorkBuf. Copying this
+/// cursor shares the buffer and preserves the offset. A full word store
+/// may extend into the scratch padding. Only the high `len` bytes count,
+/// and the next field overwrites the rest.
+pub(ingot) struct Preimage {
+    len: usize,
+}
+
+impl Copy for Preimage {}
+
+impl Preimage {
+    #[inline(always)]
+    pub(ingot) fn new() -> Self {
+        Self { len: 0 }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn push_word(mut self, _ value: u256, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset: self.len, value)
+        self.len += len
+    }
+
+    #[inline(always)]
+    pub(ingot) fn push_digest<const N: usize>(mut self, _ value: Digest<N>)
+        uses (work: mut WorkBuf)
+    {
+        self.push_word(value.raw, len: N)
+    }
+
+    #[inline(always)]
+    pub(ingot) fn push_from<C: ByteCursor>(mut self, _ cursor: mut C, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        cursor.write_next_word(offset: self.len, len)
+        self.len += len
+    }
+
+    /// The caller has checked the fixed message length (32 to 64 bytes).
+    #[inline(always)]
+    pub(ingot) fn push_message<M: ByteSlice>(mut self, _ message: M, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        self.push_word(message.read_word_prefix(offset: 0), len: 32)
+        if len > 32 {
+            self.push_word(message.read_word_prefix(offset: 32), len: len - 32)
+        }
+    }
+
+    #[inline(always)]
+    pub(ingot) fn hash(self) -> u256
+        uses (work: mut WorkBuf)
+    {
+        work.keccak(len: self.len)
+    }
+}
+
 /// Sequential pointer cursor into a `LeafBuf`, keeping the resolved destination
 /// address in one register so loops emit a single `MSTORE` + stride add.
 pub(ingot) struct LeafCursor {
@@ -210,15 +294,11 @@ pub(ingot) struct LeafCursor {
 impl Copy for LeafCursor {}
 
 impl LeafCursor {
-    #[inline(always)]
-    pub(ingot) fn write_word(self, value: u256) {
-        unsafe { *ptr::cast<u8, u256>(self.ptr) = core::num::to_be(value) }
-    }
-
     #[arithmetic(unchecked)]
     #[inline(always)]
-    pub(ingot) fn advance(self, delta: usize) -> Self {
-        Self { ptr: ptr::offset_bytes(self.ptr, delta) }
+    pub(ingot) fn push_digest<const N: usize>(mut self, _ value: Digest<N>) {
+        unsafe { *ptr::cast<u8, u256>(self.ptr) = core::num::to_be(value.raw) }
+        self.ptr = ptr::offset_bytes(self.ptr, N)
     }
 }
 
@@ -334,14 +414,15 @@ pub(ingot) trait WotsParams {
     const LEAST_FIRST: bool
 
     const CHAINS: usize = (8 * Self::N) / Self::DIGIT_BITS
+    const CHAINS_LEN: usize = Self::CHAINS * Self::N
     const MAX_DIGIT: usize = (1 << Self::DIGIT_BITS) - 1
     const CHAIN_STEPS: usize = Self::CHAINS * Self::MAX_DIGIT - Self::TARGET_SUM
     // Stage small WOTS signatures into `LeafBuf` with a single bulk CALLDATACOPY
     // so per-chain reads use constant-offset MLOADs while staying inside the
     // 2,048-byte static arena budget.
-    const BULK_STAGE_SIG: bool = Self::CHAINS * Self::N <= 800
+    const BULK_STAGE_SIG: bool = Self::CHAINS_LEN <= 800
     const SIG_STAGING_EXTRA: usize = if Self::BULK_STAGE_SIG {
-        32 + Self::CHAINS * Self::N
+        32 + Self::CHAINS_LEN
     } else {
         0
     }
@@ -412,7 +493,7 @@ pub(ingot) fn wots_digit_sum<W: WotsParams>(digest: Digest<W::N>) -> usize {
 }
 
 /// Reorder `W::LEAST_FIRST` digits within each byte into MSB-first order so
-/// `wots_complete` consumes every scheme with one shift-and-extract loop.
+/// the shift-and-extract loop can consume them in chain order.
 #[arithmetic(unchecked)]
 #[inline(always)]
 pub(ingot) fn wots_normalize_digits<W: WotsParams>(digest: Digest<W::N>) -> u256 {
@@ -453,7 +534,7 @@ pub(ingot) trait NodeStep<const N: usize> {
 pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
     offset: usize,
     node: Digest<N>,
-    sibling: C,
+    sibling: mut C,
     right_bit: usize,
 )
     uses (work: mut WorkBuf)
@@ -461,7 +542,7 @@ pub(ingot) fn write_ordered_pair<const N: usize, C: ByteCursor>(
     let node_off = offset + right_bit * N
     work.write_word(offset: node_off, value: node.raw)
     let sib_off = (offset + offset + N) - node_off
-    sibling.copy_to_memory(dest: work.ptr_at(offset: sib_off), len: N)
+    sibling.copy_next(dest: work.ptr_at(offset: sib_off), len: N)
 }
 
 #[arithmetic(unchecked)]
@@ -583,79 +664,93 @@ fn complete_chain<W: WotsParams, H: ChainStep<W::N>>(
     v
 }
 
+/// Read one WOTS signature. Keep the chain loop's cursor local so the
+/// caller advances once, by a known length, only on success. Passing a
+/// mutable cursor through the non-inlined loop forces it into EVM memory.
+#[inline(always)]
+pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
+    digest: Digest<W::N>,
+    signature: mut C,
+    domain: H,
+) -> Option<Digest<W::N>>
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+{
+    let Option::Some(leaf) = wots_leaf<W, H, C, COMPRESSION_OFFSET>(
+        digest, signature, domain,
+    ) else { return Option::None }
+    signature.advance(len: W::CHAINS_LEN)
+    Option::Some(leaf)
+}
+
+/// Stage the signature after the endpoints and one word of padding.
+/// The final endpoint store can extend into that gap. Zero the word
+/// after the signature for the last partial digest load.
+#[arithmetic(unchecked)]
+#[inline(always)]
+fn stage_signature<W: WotsParams, C: ByteCursor>(
+    signature: mut C,
+    endpoints_offset: usize,
+) -> usize
+    uses (compression: mut LeafBuf)
+{
+    let start = endpoints_offset + W::CHAINS_LEN + 32
+    compression.write_word(offset: start + W::CHAINS_LEN, value: 0)
+    signature.copy_next(dest: compression.ptr_at(offset: start), len: W::CHAINS_LEN)
+    start
+}
+
 /// Complete all `W::CHAINS` WOTS+C chains after verifying the target sum,
-/// consuming `W::CHAINS * W::N` bytes from `signature`, writing each endpoint
+/// consuming `W::CHAINS_LEN` bytes from `signature`, writing each endpoint
 /// into `compression` starting at `COMPRESSION_OFFSET`, and hashing
-/// `COMPRESSION_OFFSET + W::CHAINS * W::N` bytes.
+/// `COMPRESSION_OFFSET + W::CHAINS_LEN` bytes.
 #[arithmetic(unchecked)]
 #[inline(never)]
-pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
+fn wots_leaf<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
     digest: Digest<W::N>,
     signature: C,
     domain: H,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    if W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0 {
-        let (total, hi, lo) = wots_nibble_sum_and_words<W>(digest)
-        if total != W::TARGET_SUM {
-            return Option::None
-        }
-        var comp = compression.cursor(offset: COMPRESSION_OFFSET)
-        let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
-        compression.write_word(offset: sig_off + W::CHAINS * W::N, value: 0)
-        signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let byte_idx = chain / 2
-            let shift = ((W::N - 1 - byte_idx) * 8) as u256
-            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
-            let digit: usize = ((word >> shift) & 0xff).downcast_truncate()
-            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-        }
-        return Option::Some(
-            Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
-        )
+    // The nibble sum already splits the digits into high and low lanes.
+    let use_lanes = W::BULK_STAGE_SIG && W::DIGIT_BITS == 4 && W::N % 2 == 0
+    let (total, hi, lo) = if use_lanes {
+        wots_nibble_sum_and_words<W>(digest)
+    } else {
+        (wots_digit_sum<W>(digest), 0, 0)
     }
-
-    if wots_digit_sum<W>(digest) != W::TARGET_SUM {
+    if total != W::TARGET_SUM {
         return Option::None
     }
+
     var rem = wots_normalize_digits<W>(digest)
     var comp = compression.cursor(offset: COMPRESSION_OFFSET)
-    let top_shift = (256 - W::DIGIT_BITS) as u256
-    let step_shift = W::DIGIT_BITS as u256
-    if W::BULK_STAGE_SIG {
-        let sig_off = COMPRESSION_OFFSET + W::CHAINS * W::N + 32
-        compression.write_word(offset: sig_off + W::CHAINS * W::N, value: 0)
-        signature.copy_to_memory(dest: compression.ptr_at(offset: sig_off), len: W::CHAINS * W::N)
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let digit: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            let initial = Digest<W::N>::from_raw(raw: compression.read_word(offset: sig_off + chain * W::N))
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-        }
+    var sig = signature
+    let staged_offset = if W::BULK_STAGE_SIG {
+        stage_signature<W, C>(signature: mut sig, endpoints_offset: COMPRESSION_OFFSET)
     } else {
-        var sig = signature
-        #[unroll]
-        for chain in 0..W::CHAINS {
-            let digit: usize = (rem >> top_shift).downcast_truncate()
-            rem <<= step_shift
-            let initial = read_cursor_digest<W::N, C>(cursor: sig)
-            let value = complete_chain<W, H>(domain, chain, digit, value: initial)
-            comp.write_word(value: value.raw)
-            comp = comp.advance(delta: W::N)
-            sig = sig.advance(delta: W::N)
+        0
+    }
+    #[unroll]
+    for chain in 0..W::CHAINS {
+        let digit: usize = if use_lanes {
+            let shift = ((W::N - 1 - chain / 2) * 8) as u256
+            let word = if (chain % 2 == 0) != W::LEAST_FIRST { hi } else { lo }
+            ((word >> shift) & 0xff).downcast_truncate()
+        } else {
+            let next: usize = (rem >> ((256 - W::DIGIT_BITS) as u256)).downcast_truncate()
+            rem <<= W::DIGIT_BITS as u256
+            next
         }
+        let initial = if W::BULK_STAGE_SIG {
+            Digest<W::N>::from_raw(raw: compression.read_word(offset: staged_offset + chain * W::N))
+        } else {
+            sig.take_digest<W::N>()
+        }
+        comp.push_digest(complete_chain<W, H>(domain, chain, digit, value: initial))
     }
     Option::Some(
-        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
+        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN)),
     )
 }
 
@@ -664,7 +759,7 @@ pub(ingot) fn wots_complete<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, co
 #[inline(always)]
 pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCursor, const COMPRESSION_OFFSET: usize>(
     digest: Digest<W::N>,
-    signature: C,
+    signature: mut C,
     domain: H,
 ) -> Option<Digest<W::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
@@ -680,7 +775,7 @@ pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCu
     for chain in 0..W::CHAINS {
         let digit: usize = (rem >> top_shift).downcast_truncate()
         rem <<= step_shift
-        var value = read_cursor_digest<W::N, C>(cursor: sig)
+        var value = sig.take_digest<W::N>()
         if digit < W::MAX_DIGIT {
             domain.prepare_chain(chain)
             #[unroll(never)]
@@ -690,11 +785,10 @@ pub(ingot) fn wots_complete_compact<W: WotsParams, H: ChainStep<W::N>, C: ByteCu
         }
         let idx = if W::CHAINS <= 64 { chain & 63 } else { chain }
         compression.write_word(offset: COMPRESSION_OFFSET + idx * W::N, value: value.raw)
-        sig = sig.advance(delta: W::N)
     }
-    Option::Some(
-        Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS * W::N)),
-    )
+    let leaf = Digest<W::N>::from_raw(raw: compression.keccak(len: COMPRESSION_OFFSET + W::CHAINS_LEN))
+    signature.advance(len: W::CHAINS_LEN)
+    Option::Some(leaf)
 }
 
 /// Fold a path within a single tree. Callers must supply leaf_index < 2^HEIGHT.
@@ -724,11 +818,10 @@ pub(ingot) fn merkle_fold_bounded_const<const N: usize, const HEIGHT: usize, H: 
             work.keccak(len: H::NODE_INPUT_LEN)
         }
         work.write_word(offset: node_off, value: node_raw)
-        signature.copy_to_memory(
+        signature.copy_next(
             dest: work.ptr_at(offset: (H::PREFIX + H::PREFIX + N) - node_off),
             len: N,
         )
-        signature = signature.advance(delta: N)
         index = if level == HEIGHT { 0 } else { index >> 1 }
         domain.write_node_adrs(height: level, index)
     }
@@ -751,8 +844,7 @@ pub(ingot) fn merkle_fold<const N: usize, H: NodeStep<N>, C: ByteCursor>(
     #[unroll(never)]
     for level in 1..(height + 1) {
         let right_bit: usize = (index & 1).downcast_truncate()
-        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: signature, right_bit)
-        signature = signature.advance(delta: N)
+        write_ordered_pair<N, C>(offset: H::PREFIX, node, sibling: mut signature, right_bit)
         index >>= 1
         domain.write_node_adrs(height: level, index)
         node = Digest<N>::from_raw(raw: work.keccak(len: H::NODE_INPUT_LEN))
