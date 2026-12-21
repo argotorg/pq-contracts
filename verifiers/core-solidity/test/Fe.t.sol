@@ -515,3 +515,59 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
         checkMovedSignature(target, nonCanonical, 20 * 20);
     }
 }
+
+contract FeSphincsV2BalancedTest is SphincsV2Vectors {
+    function deploySphincsV2() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BalancedBytesVerifier");
+    }
+
+    function testSphincsV2BalancedReorderedTails() public {
+        checkReorderedTails(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false));
+    }
+}
+
+contract FeSphincsV2CompactTest is SphincsV2Vectors {
+    function deploySphincsV2() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2CompactBytesVerifier");
+    }
+
+    function testSphincsV2CompactReorderedTails() public {
+        checkReorderedTails(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false));
+    }
+}
+
+contract FeSphincs160BalancedTest is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BalancedBytesVerifier");
+    }
+
+    function testSphincs160BalancedCanonicalRejection() public {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
+        (bool ok, bytes memory ret) = target.staticcall(bytes.concat(input, hex"00"));
+        require(!ok && ret.length == 0, "balanced 160 accepted trailing byte");
+        input[172] = 0x01;
+        (ok, ret) = target.staticcall(input);
+        require(!ok && ret.length == 0, "balanced 160 accepted dirty key padding");
+    }
+}
+
+contract FeSphincs160CompactTest is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160CompactBytesVerifier");
+    }
+
+    function testSphincs160CompactCanonicalRejection() public {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
+        // Trailing byte must revert.
+        (bool ok, bytes memory ret) = target.staticcall(bytes.concat(input, hex"00"));
+        require(!ok && ret.length == 0, "compact 160 accepted trailing byte");
+        // Dirty key padding must revert.
+        input[172] = 0x01;
+        (ok, ret) = target.staticcall(input);
+        require(!ok && ret.length == 0, "compact 160 accepted dirty key padding");
+    }
+}

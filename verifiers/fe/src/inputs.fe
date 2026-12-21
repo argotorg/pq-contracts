@@ -3,6 +3,8 @@
 
 use core::{Copy, Option}
 use core::abi::ByteSource
+use core::codec::ByteSeq
+use core::num::IntDowncast
 use std::abi::CalldataBytesView
 use std::evm::{CallData, revert_empty}
 use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput}
@@ -23,6 +25,20 @@ impl ByteSlice for CalldataBytes {
     #[arithmetic(unchecked)]
     fn read_word_prefix(self, offset: usize) -> u256 {
         CallData::new().word_at(self.start + offset as u256)
+    }
+}
+
+impl ByteSeq for CalldataBytes {
+    fn byte_len(self) -> usize {
+        self.len
+    }
+
+    #[arithmetic(unchecked)]
+    fn byte_at(self, _ index: usize) -> u8 {
+        if index >= self.len {
+            core::panic()
+        }
+        (CallData::new().word_at(self.start + index as u256) >> 248).downcast_truncate()
     }
 }
 

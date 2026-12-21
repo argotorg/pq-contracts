@@ -3,6 +3,7 @@
 
 use core::{Copy, MemSpan}
 use ingot::lean_xmss::{XmssParams, verify_with}
+use ingot::meta_gen::pack_domain_frame
 use ingot::primitives::{
     ByteCursor,
     ByteSlice,
@@ -24,10 +25,13 @@ const ADRS_TREE: u32 = 2
 
 // Compile-time framed message prefix:
 // 0x00 || 0x1a || "leanXMSS:n18:h32:w4v72T147" (28 bytes, left-aligned in u256).
-const CONTEXT: String<26> = "leanXMSS:n18:h32:w4v72T147"
-const CONTEXT_LEN: usize = 26
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-pub(ingot) const FRAME_WORD: u256 = (((CONTEXT_LEN as u256) << 208) | (CONTEXT as u256)) << 32
+const CONTEXT: [u8; 26] = [
+    b'l', b'e', b'a', b'n', b'X', b'M', b'S', b'S', b':', b'n', b'1', b'8', b':', b'h', b'3', b'2',
+    b':', b'w', b'4', b'v', b'7', b'2', b'T', b'1', b'4', b'7',
+]
+const FRAME_LEN: usize = 2 + 26
+const FRAME_WORDS: [u256; 1] = pack_domain_frame<26, 1>(CONTEXT)
+pub(ingot) const FRAME_WORD: u256 = FRAME_WORDS[0]
 
 #[inline(always)]
 pub(ingot) fn adrs_base(typ: u32, keypair: u32) -> u256 {
@@ -113,7 +117,7 @@ impl XmssParams for Parameters {
         input.push_from(mut cursor, len: Self::Wots::N)
         input.push_digest(seed)
         input.push_digest(root)
-        input.push_word(FRAME_WORD, len: FRAME_LEN)
+        input.push_domain_frame<26, 1>(FRAME_WORDS)
         input.push_message(message, len: Self::MESSAGE_LEN)
         input.push_word((leaf_index as u256) << 224, len: Self::INDEX_LEN)
         Digest<18>::from_raw(raw: input.hash())
@@ -128,9 +132,7 @@ impl XmssParams for Parameters {
     ) -> Domain<Self>
         uses (work: mut WorkBuf, compression: mut LeafBuf)
     {
-        compression.write_word(offset: 0, value: seed.raw)
         compression.write_word(offset: Self::Wots::N, value: adrs_base(typ: ADRS_WOTS_PK, keypair: leaf_index))
-        work.write_word(offset: 0, value: seed.raw)
         work.write_word(offset: Self::Wots::N, value: adrs_base(typ: ADRS_CHAIN, keypair: leaf_index))
         let seed_tail = (seed.raw >> ((32 - Self::Wots::N) * 8) as u256) << (Self::ADDRESS_LEN * 8) as u256
         let tree_adrs_word = seed_tail | (adrs_base(typ: ADRS_TREE, keypair: 0) >> ((32 - Self::ADDRESS_LEN) * 8) as u256)

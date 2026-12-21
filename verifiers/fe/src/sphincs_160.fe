@@ -7,15 +7,18 @@ use std::abi::CalldataBytesView
 use std::evm::{CallData, revert_empty}
 use ingot::contracts::BYTES_HEAD_END
 use ingot::inputs::ExactBytes
-use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams, SphincsProfile}
+use ingot::meta_gen::pack_domain_frame
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
-// 0x00 || len(CONTEXT) || "leanSPHINCS:160-v1" (20 bytes, left-aligned in u256).
-const CONTEXT: String<18> = "leanSPHINCS:160-v1"
-const CONTEXT_LEN: usize = 18
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-const FRAME: u256 = (((CONTEXT_LEN as u256) << 144) | (CONTEXT as u256)) << 96
+// 0x00 || len(CONTEXT) || "leanSPHINCS:160-v1" (20 bytes).
+const CONTEXT: [u8; 18] = [
+    b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':', b'1', b'6', b'0', b'-',
+    b'v', b'1',
+]
+const FRAME_LEN: usize = 2 + 18
+const FRAME_WORDS: [u256; 1] = pack_domain_frame<18, 1>(CONTEXT)
 
 pub(ingot) struct Parameters {}
 
@@ -27,6 +30,7 @@ impl Parameters {
 impl SphincsParams for Parameters {
     // Newer specification §§A.1-A.3 and Scheme/Spec.lean (sphincs-160).
     type Wots = WotsSpec<20, 4, 375, false>
+    const VALIDATED: bool = ingot::meta_gen::sphincs_160_valid::VALIDATED
     const MESSAGE_LEN: usize = 40
     const ADDRESS_LEN: usize = 22
     const FORS_TREES: usize = 17
@@ -50,7 +54,7 @@ impl SphincsParams for Parameters {
         input.push_digest(randomizer)
         input.push_digest(seed)
         input.push_digest(root)
-        input.push_word(FRAME, len: FRAME_LEN)
+        input.push_domain_frame<18, 1>(FRAME_WORDS)
         input.push_message(message, len: Self::MESSAGE_LEN)
         MessageDigest<Self> { first: input.hash(), second: 0 }
     }
@@ -64,11 +68,12 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
 
-/// Canonical Geas calldata entry point. When `REVERT_ON_BAD_LEN` is false
-/// (Geas 5e06f77), wrong argument lengths return false; when true (Geas
-/// 8cc0d76), wrong argument lengths revert. Correctly sized arguments must use
-/// the exact, zero-padded Solidity encoding.
-pub(ingot) fn verify_canonical<const REVERT_ON_BAD_LEN: bool>(
+/// Canonical Geas calldata entry point parameterized over `P: SphincsProfile`
+/// (`Fast`, `Balanced`, or `Compact`). When `REVERT_ON_BAD_LEN` is false (Geas
+/// 5e06f77), wrong argument lengths return false; when true (Geas 8cc0d76),
+/// wrong argument lengths revert. Correctly sized arguments must use the exact,
+/// zero-padded Solidity encoding.
+pub(ingot) fn verify_canonical<const REVERT_ON_BAD_LEN: bool, P: SphincsProfile>(
     key: CalldataBytesView,
     message: CalldataBytesView,
     signature: CalldataBytesView,
@@ -91,7 +96,7 @@ pub(ingot) fn verify_canonical<const REVERT_ON_BAD_LEN: bool>(
     let signature_end = signature.canonical_end(message_end)
     if signature_end != CallData::new().len() { revert_empty() }
 
-    lean_sphincs::verify_unrolled<Parameters>(
+    lean_sphincs::verify_profile<Parameters, P>(
         public_key: key.as_calldata(),
         message: message.as_calldata(),
         signature: signature.as_calldata(),

@@ -8,12 +8,14 @@ use ingot::primitives::{
     ByteSlice,
     ChainStep,
     Digest,
+    HMsgOp,
+    HMsgPhase,
     LeafBuf,
     MerklePath,
     NodeStep,
     Preimage,
-    Scratch,
     SignatureInput,
+    StepOp,
     WorkBuf,
     WotsParams,
     WotsSpec,
@@ -49,10 +51,9 @@ pub(ingot) const fn valid_xmss(
     expected_permutations: usize,
 ) -> bool {
     digest_len > 0 && digest_len <= 32
-        && (address_len == 16 || address_len == 22)
+        && ((address_len == 16 && message_len == 32) || (address_len == 22 && message_len == 36))
         // The full 32-bit signature index is a local leaf number.
         && height == 32
-        && (message_len == 32 || message_len == 36)
         && signature_len == expected_signature_len
         && permutations == expected_permutations
 }
@@ -197,7 +198,6 @@ impl XmssParams for Parameters {
         uses (work: mut WorkBuf, compression: mut LeafBuf)
     {
         let leaf_index_le = (raw_index as u256) << 224
-        compression.write_word(offset: 0, value: seed.raw)
         compression.write_word(offset: Self::Wots::N, value: leaf_index_le | LEAF_TAG)
         work.write_word(offset: Self::Wots::N, value: leaf_index_le | CHAIN_TAG)
         Domain<Self> {}
@@ -214,6 +214,67 @@ impl XmssParams for Parameters {
 pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
+
+struct XmssHMsgOp<X: XmssParams, C: ByteCursor> {
+    seed: Digest<X::Wots::N>,
+    root: Digest<X::Wots::N>,
+    cursor: C,
+    raw_index: u32,
+    leaf_index: u32,
+}
+
+impl<X: XmssParams, M: ByteSlice, C: ByteCursor> HMsgOp<M, (Digest<X::Wots::N>, C)>
+    for XmssHMsgOp<X, C>
+{
+    #[inline(always)]
+    fn run(self, _ message: M) -> (Digest<X::Wots::N>, C)
+        uses (work: mut WorkBuf)
+    {
+        var cursor = self.cursor
+        let digest = X::hash_msg(
+            seed: self.seed,
+            root: self.root,
+            message,
+            cursor: mut cursor,
+            raw_index: self.raw_index,
+            leaf_index: self.leaf_index,
+        )
+        (digest, cursor)
+    }
+}
+
+struct XmssStepOp<X: XmssParams, C: ByteCursor> {
+    seed: Digest<X::Wots::N>,
+    root: Digest<X::Wots::N>,
+    digest: Digest<X::Wots::N>,
+    cursor: C,
+    raw_index: u32,
+    leaf_index: u32,
+}
+
+impl<X: XmssParams, C: ByteCursor> StepOp<bool> for XmssStepOp<X, C> {
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn run(self) -> bool
+        uses (work: mut WorkBuf, compression: mut LeafBuf)
+    {
+        var cursor = self.cursor
+        let domain = X::prepare_wots(
+            seed: self.seed,
+            raw_index: self.raw_index,
+            leaf_index: self.leaf_index,
+        )
+        let leaf_opt = wots_complete<X::Wots, X::PREFIX_LEN>(
+            digest: self.digest,
+            signature: mut cursor,
+            domain,
+        )
+        let Option::Some(leaf) = leaf_opt else { return false }
+        X::prepare_merkle()
+        let path = MerklePath::local(leaf: self.leaf_index as u64, height: X::HEIGHT)
+        merkle_fold_unrolled(domain, leaf, path, signature: mut cursor) == self.root
+    }
+}
 
 #[arithmetic(unchecked)]
 pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: SignatureInput>(
@@ -245,28 +306,27 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
     let raw_index = cursor.take_be_u32()
     let leaf_index: u32 = swap_bytes(raw_index)
 
-    var work = Scratch<X::MESSAGE_INPUT_LEN>::new()
-    let digest = with (WorkBuf = mut work) {
-        X::hash_msg(seed, root, message, cursor: mut cursor, raw_index, leaf_index)
-    }
+    var hmsg = HMsgPhase<X::MESSAGE_INPUT_LEN, X::LEAF_INPUT_LEN>::new()
+    let (digest, cursor) = hmsg.with_hmsg(
+        XmssHMsgOp<X, S::Cursor> {
+            seed,
+            root,
+            cursor,
+            raw_index,
+            leaf_index,
+        },
+        message,
+    )
 
-    var compression = Scratch<X::LEAF_INPUT_LEN>::new()
-    let (domain, leaf_opt) = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        let domain = X::prepare_wots(seed, raw_index, leaf_index)
-        let leaf_opt = wots_complete<X::Wots, X::PREFIX_LEN>(
-            digest,
-            signature: mut cursor,
-            domain,
-        )
-        (domain, leaf_opt)
-    }
-    let Option::Some(leaf) = leaf_opt else { return false }
-
-    with (WorkBuf = mut work) {
-        X::prepare_merkle()
-        let path = MerklePath::local(leaf: leaf_index as u64, height: X::HEIGHT)
-        merkle_fold_unrolled(domain, leaf, path, signature: mut cursor)
-    } == root
+    var step = hmsg.into_step_phase(seed)
+    step.with_steps(XmssStepOp<X, S::Cursor> {
+        seed,
+        root,
+        digest,
+        cursor,
+        raw_index,
+        leaf_index,
+    })
 }
 
 pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
