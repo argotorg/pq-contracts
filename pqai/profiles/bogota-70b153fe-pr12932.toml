@@ -1,0 +1,21 @@
+# Pinned ethereum/EIPs master at 70b153fe plus PR #12932 at 4cebdca7.
+description = "EIPs master 70b153fe plus PR #12932 (40-byte leanSPHINCS messages)"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-70b153fe",
+  "eip7851-70b153fe",
+  "eip8151-70b153fe",
+  "eip8483-70b153fe",
+  "eip8565-70b153fe",
+  "pr12932-4cebdca7",
+]
+
+[select]
+solc = "--experimental --evm-version bogota@70b153fe+12932"
+fe = "--evm-version bogota@70b153fe+12932"
+solcore = "--evm-version bogota@70b153fe+12932"
+sonatina = "evm-ethereum-bogota@70b153fe+12932"
+fevm = "--fork bogota@70b153fe+12932"
+evmone = "bogota@70b153fe+12932"
+hevm = "bogota@70b153fe+12932"

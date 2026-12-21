@@ -115,3 +115,59 @@ pr = 12907
 amends = 8141
 commit = "81110233236bafa5768d27bcaadb16220c03dba1"
 title = "Approval scope flags only in VERIFY frames"
+
+[revision.eip8141-70b153fe]
+eip = 8141
+commit = "70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12"
+title = "Frame transactions, master at 70b153fe (SHAKE256/40, ELIDED_FLAG, keyed accounts, vouch op, no TXPARAM(0x08))"
+requires = [7851, 8565]
+opcodes = ["0xaa", "0xb0", "0xb1", "0xb2", "0xb3", "0xb4"]
+
+[revision.eip7851-70b153fe]
+eip = 7851
+commit = "70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12"
+title = "SETSELFDELEGATE, master at 70b153fe (allowed in initcode)"
+opcodes = ["0xa7"]
+
+[revision.eip8151-70b153fe]
+eip = 8151
+commit = "70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12"
+title = "Account-code-restricted ECRECOVER, master at 70b153fe (2800 base gas, transient vouch moved to EIP-8565)"
+
+[revision.eip8483-70b153fe]
+eip = 8483
+commit = "70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12"
+title = "Post-quantum validator registration, master at 70b153fe (80-byte pq_data, BAL_SYSTEM_ITEMS)"
+
+[revision.eip8565-70b153fe]
+eip = 8565
+commit = "70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12"
+title = "VOUCH instruction for ecRecover, master at 70b153fe (tentative opcode 0xa5)"
+requires = [8151]
+opcodes = ["0xa5"]
+
+[revision.pr12932-4cebdca7]
+eip = 12932
+pr = 12932
+amends = 8141
+commit = "4cebdca7c381465dfe83f761be46786e8c63489c"
+title = "leanSPHINCS verifies 40-byte messages without padding (pinned head before merge)"
+
+[revision.eip8141-c3fefb29]
+eip = 8141
+commit = "c3fefb29439e41d6c278ed60683b688477a14c8b"
+title = "Frame transactions, PR #12845 snapshot at c3fefb29 (SHAKE256/320 SSZ hashes, no null target, no keyed accounts)"
+requires = [7851]
+opcodes = ["0xaa", "0xb0", "0xb1", "0xb2", "0xb3", "0xb4"]
+
+[revision.eip8151-c3fefb29]
+eip = 8151
+commit = "c3fefb29439e41d6c278ed60683b688477a14c8b"
+title = "Account-code-restricted ECRECOVER, PR #12845 tree at c3fefb29 (retains transient-storage vouching)"
+
+[revision.pr12845-c3fefb29]
+eip = 12845
+pr = 12845
+amends = 8141
+commit = "c3fefb29439e41d6c278ed60683b688477a14c8b"
+title = "SSZ tree hashes (SHAKE256/320), pinned head c3fefb29"

@@ -1,0 +1,21 @@
+# Pinned ethereum/EIPs master snapshot at 70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12.
+# CLI alias: bogota@latest (canonicalizes to bogota@70b153fe).
+description = "EIPs master snapshot at 70b153fe (EIP-8141, 7851, 8151, 8483, 8565)"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-70b153fe",
+  "eip7851-70b153fe",
+  "eip8151-70b153fe",
+  "eip8483-70b153fe",
+  "eip8565-70b153fe",
+]
+
+[select]
+solc = "--experimental --evm-version bogota@70b153fe"
+fe = "--evm-version bogota@70b153fe"
+solcore = "--evm-version bogota@70b153fe"
+sonatina = "evm-ethereum-bogota@70b153fe"
+fevm = "--fork bogota@70b153fe"
+evmone = "bogota@70b153fe"
+hevm = "bogota@70b153fe"

@@ -1,0 +1,21 @@
+# PR #12845 (SSZ tree hashes) exposed as its own base at c3fefb29.
+# Does not include 7b9b4acd/70b153fe keyed accounts or EIP-8565.
+description = "PR #12845 snapshot at c3fefb29 (SSZ tree hashes, no keyed accounts, no EIP-8565)"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-c3fefb29",
+  "eip7851-d108f5a9",
+  "eip8151-c3fefb29",
+  "eip8483-113fd339",
+  "pr12845-c3fefb29",
+]
+
+[select]
+solc = "--experimental --evm-version bogota@c3fefb29"
+fe = "--evm-version bogota@c3fefb29"
+solcore = "--evm-version bogota@c3fefb29"
+sonatina = "evm-ethereum-bogota@c3fefb29"
+fevm = "--fork bogota@c3fefb29"
+evmone = "bogota@c3fefb29"
+hevm = "bogota@c3fefb29"

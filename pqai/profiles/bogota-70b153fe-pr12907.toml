@@ -1,0 +1,21 @@
+# Pinned ethereum/EIPs master at 70b153fe plus PR #12907 at 81110233.
+description = "EIPs master 70b153fe plus PR #12907 (approve only in VERIFY frames)"
+status = "implemented"
+base = "amsterdam"
+revisions = [
+  "eip8141-70b153fe",
+  "eip7851-70b153fe",
+  "eip8151-70b153fe",
+  "eip8483-70b153fe",
+  "eip8565-70b153fe",
+  "pr12907-81110233",
+]
+
+[select]
+solc = "--experimental --evm-version bogota@70b153fe+12907"
+fe = "--evm-version bogota@70b153fe+12907"
+solcore = "--evm-version bogota@70b153fe+12907"
+sonatina = "evm-ethereum-bogota@70b153fe+12907"
+fevm = "--fork bogota@70b153fe+12907"
+evmone = "bogota@70b153fe+12907"
+hevm = "bogota@70b153fe+12907"

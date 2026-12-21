@@ -20,14 +20,14 @@ kind = "compiler"
 title = "Classic Solidity with frame transactions"
 repo = "https://github.com/micahscopes/solidity"
 branch = "frames-pqai-latest"
-commit = "cb370db8ee625f86cf641b9eb0dc444c12011c50"
+commit = "15f773be7e3cf34d3fe050313ad9cd653dcab995"
 
 [component.fe]
 kind = "compiler"
 title = "Fe with frame transactions"
 repo = "https://github.com/micahscopes/fe"
 branch = "frames-pqai-latest"
-commit = "477932ad0900e6ed526693abe3eab4a1ca135821"
+commit = "c58b8449297939471d29401cff982ca1e7a1bdd5"
 uses = { sonatina = { file = "Cargo.lock", package = "sonatina-ir" } }
 build = { run = "cargo build --release --locked -p fe", bin = "target/release/fe", toolchain = "rust" }
 
@@ -36,7 +36,7 @@ kind = "compiler"
 title = "Core Solidity with frame transactions"
 repo = "https://github.com/micahscopes/solcore-rs"
 branch = "frames-pqai-latest"
-commit = "ac774690265e3aabeb56a81263a8addb446c2dfd"
+commit = "972353f1714db4a1fdb8cf75b727d94cd163b149"
 uses = { sonatina = { file = "Cargo.lock", package = "sonatina-ir" } }
 
 [component.sonatina]
@@ -44,28 +44,28 @@ kind = "compiler"
 title = "Sonatina backend with frame transactions"
 repo = "https://github.com/micahscopes/sonatina"
 branch = "frames-pqai-latest"
-commit = "b4e168c42d67b7649020cd0af5decd03e62f901f"
+commit = "ae3f922a4330bc712f9d675daa9dc3701ca41d9d"
 
 [component.fevm]
 kind = "runtime"
 title = "fevm, an EVM written in Fe, with composable proposal pins"
 repo = "https://github.com/micahscopes/fevm"
 branch = "frames-pqai-latest"
-commit = "1a244ff14d0477d657f549fc82ad5f4c598bf078"
+commit = "dcfdde54b434b7480dc8e610b6ca8cf6f04b0876"
 
 [component.evmone]
 kind = "runtime"
 title = "evmone with frame transactions"
 repo = "https://github.com/micahscopes/evmone"
 branch = "frames-pqai-latest"
-commit = "cf5b77a60bf61300c61018f8bc1ea4ac8cd2a6e0"
+commit = "744875dcb2070e46d9690d455279f049cf9446a2"
 
 [component.hevm]
 kind = "runtime"
 title = "hevm with frame transactions"
 repo = "https://github.com/micahscopes/hevm"
 branch = "frames-pqai-latest"
-commit = "10e9b17614babde61cdb4c6b71228ba74dbfdc5a"
+commit = "4a3b4ec54744b723ad97e59ffcf57ed23236c27f"
 
 [component.spamoor]
 kind = "tool"
