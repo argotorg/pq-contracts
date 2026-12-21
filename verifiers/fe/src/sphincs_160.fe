@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! EIP-8141 leanSPHINCS parameter set (20-byte nodes, 6,772-byte signatures, ethereum/lean-sphincs@b8baf1b).
 
-use core::{MemSpan, Option}
+use core::MemSpan
 use core::abi::ByteSource
 use std::abi::CalldataBytesView
 use std::evm::{CallData, revert_empty}
 use ingot::contracts::BYTES_HEAD_END
-use ingot::inputs::ExactBytes
+use ingot::inputs::CalldataBytes
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams, SphincsProfile}
 use ingot::meta_gen::pack_domain_frame
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
@@ -68,37 +68,48 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     lean_sphincs::verify<Parameters>(public_key, message, signature)
 }
 
+const KEY_START: u256 = BYTES_HEAD_END + 32
+const KEY_END: u256 = KEY_START + PUBLIC_KEY_LEN as u256
+const MSG_START: u256 = KEY_END + (32 - (PUBLIC_KEY_LEN % 32)) as u256 + 32
+const MSG_END: u256 = MSG_START + MESSAGE_LEN as u256
+const SIG_START: u256 = MSG_END + (32 - (MESSAGE_LEN % 32)) as u256 + 32
+const SIG_END: u256 = SIG_START + SIGNATURE_LEN as u256
+const CANONICAL_CALLDATA_LEN: u256 = SIG_END + (32 - (SIGNATURE_LEN % 32)) as u256
+
 /// Canonical Geas calldata entry point parameterized over `P: SphincsProfile`
 /// (`Fast`, `Balanced`, or `Compact`). When `REVERT_ON_BAD_LEN` is false (Geas
 /// 5e06f77), wrong argument lengths return false; when true (Geas 8cc0d76),
 /// wrong argument lengths revert. Correctly sized arguments must use the exact,
 /// zero-padded Solidity encoding.
+#[arithmetic(unchecked)]
+#[inline(always)]
 pub(ingot) fn verify_canonical<const REVERT_ON_BAD_LEN: bool, P: SphincsProfile>(
     key: CalldataBytesView,
     message: CalldataBytesView,
     signature: CalldataBytesView,
 ) -> bool {
-    let Option::Some(key) = ExactBytes<PUBLIC_KEY_LEN>::try_from(key) else {
-        if REVERT_ON_BAD_LEN { revert_empty() }
-        return false
-    }
-    let Option::Some(message) = ExactBytes<MESSAGE_LEN>::try_from(message) else {
-        if REVERT_ON_BAD_LEN { revert_empty() }
-        return false
-    }
-    let Option::Some(signature) = ExactBytes<SIGNATURE_LEN>::try_from(signature) else {
-        if REVERT_ON_BAD_LEN { revert_empty() }
+    let bad_len = (key.len() ^ PUBLIC_KEY_LEN)
+        | (message.len() ^ MESSAGE_LEN)
+        | (signature.len() ^ SIGNATURE_LEN)
+    if !REVERT_ON_BAD_LEN && bad_len != 0 {
         return false
     }
 
-    let key_end = key.canonical_end(BYTES_HEAD_END)
-    let message_end = message.canonical_end(key_end)
-    let signature_end = signature.canonical_end(message_end)
-    if signature_end != CallData::new().len() { revert_empty() }
+    let cd = CallData::new()
+    let bad_layout = (key.start() ^ KEY_START)
+        | (message.start() ^ MSG_START)
+        | (signature.start() ^ SIG_START)
+        | (cd.word_at(KEY_END) >> ((PUBLIC_KEY_LEN % 32) * 8) as u256)
+        | (cd.word_at(MSG_END) >> ((MESSAGE_LEN % 32) * 8) as u256)
+        | (cd.word_at(SIG_END) >> ((SIGNATURE_LEN % 32) * 8) as u256)
+        | (cd.len() ^ CANONICAL_CALLDATA_LEN)
+    if (if REVERT_ON_BAD_LEN { (bad_len as u256) | bad_layout } else { bad_layout }) != 0 {
+        revert_empty()
+    }
 
     lean_sphincs::verify_profile<Parameters, P>(
-        public_key: key.as_calldata(),
-        message: message.as_calldata(),
-        signature: signature.as_calldata(),
+        public_key: CalldataBytes { start: KEY_START, len: PUBLIC_KEY_LEN },
+        message: CalldataBytes { start: MSG_START, len: MESSAGE_LEN },
+        signature: CalldataBytes { start: SIG_START, len: SIGNATURE_LEN },
     )
 }

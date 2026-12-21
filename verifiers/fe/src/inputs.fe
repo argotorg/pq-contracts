@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared input adapters for the Solidity ABI and raw EIP-8141 entry points.
 
-use core::{Copy, Option}
+use core::Copy
 use core::abi::ByteSource
 use core::codec::ByteSeq
 use core::num::IntDowncast
-use std::abi::CalldataBytesView
-use std::evm::{CallData, revert_empty}
+use std::evm::CallData
 use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput}
 
 /// A range in calldata. Construct only after checking its extent.
@@ -42,38 +41,6 @@ impl ByteSeq for CalldataBytes {
     }
 }
 
-/// A borrowed calldata payload whose length has already been checked.
-pub(ingot) struct ExactBytes<const N: usize> { start: u256 }
-
-impl<const N: usize> ExactBytes<N> {
-    pub(ingot) fn try_from(_ view: CalldataBytesView) -> Option<Self> {
-        if view.len() != N { return Option::None }
-        Option::Some(Self { start: view.start() })
-    }
-
-    pub(ingot) fn as_calldata(self) -> CalldataBytes {
-        CalldataBytes { start: self.start, len: N }
-    }
-
-    /// Require the next ABI tail at `offset` and return its padded end.
-    #[inline(always)]
-    pub(ingot) fn canonical_end(self, _ offset: u256) -> u256 {
-        let start = offset + 32  // skip the length word
-        if self.start != start { revert_empty() }
-
-        let end = start + (N as u256)
-        let used = N % 32
-        if used == 0 { return end }
-
-        // The load can extend into the next tail. Only the first 32 - used
-        // bytes belong to this field's padding.
-        if CallData::new().word_at(end) >> ((used * 8) as u256) != 0 {
-            revert_empty()
-        }
-        end + ((32 - used) as u256)
-    }
-}
-
 /// Only the current offset needs to stay live after length validation.
 pub(ingot) struct CalldataCursor {
     offset: u256,
@@ -99,8 +66,8 @@ impl ByteCursor for CalldataCursor {
         CallData::new().word_at(self.offset)
     }
 
-    // CALLDATACOPY can fill the unused tail of the last word in the
-    // same copy. Those bytes may belong to the next field or be zero.
+    // Stage exactly the WOTS chain bytes; trailing slack bytes in the final
+    // word load do not enter WOTS_PK.
     #[arithmetic(unchecked)]
     #[inline(always)]
     fn stage_words(self, offset: usize, len: usize, slack: usize)
@@ -108,7 +75,7 @@ impl ByteCursor for CalldataCursor {
     {
         let dest = compression.ptr_at(offset)
         unsafe {
-            CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: (len + slack) as u256)
+            CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: len as u256)
         }
     }
 

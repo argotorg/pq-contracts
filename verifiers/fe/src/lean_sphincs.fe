@@ -22,6 +22,7 @@ use ingot::primitives::{
     read_slice_digest,
     wots_complete,
     wots_complete_compact,
+    wots_leaf_inline,
 }
 
 /// Only a known signature offset lets the compiler fold every cursor advance.
@@ -125,6 +126,8 @@ pub(ingot) trait SphincsParams {
     // word3 as the final two big-endian 32-bit words of the address.
     const WORD3_SHIFT: u256 = ((32 - Self::ADDRESS_LEN) * 8) as u256
     const WORD2_SHIFT: u256 = Self::WORD3_SHIFT + 32
+    // Low byte offset of the address type tag within the left-aligned address word.
+    const TAG_BYTE_OFFSET: usize = if Self::ADDRESS_LEN == 32 { 19 } else { 9 }
 
     const VERIFY_CALLS: usize = Self::DIGEST_CALLS + Self::FORS_TREES * (1 + Self::FORS_HEIGHT) + 1
         + Self::LAYERS * (2 + Self::Wots::CHAIN_STEPS) + Self::HEIGHT
@@ -375,7 +378,7 @@ fn fors_tree<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
 {
     let path = digest.fors_path(opening)
     signature.write_next_word(offset: S::PREFIX, len: S::Wots::N)
-    domain.write_node_adrs(height: 0, index: path.leaf_index())
+    work.write_word(offset: S::PREFIX - 32, value: domain.adrs_word_base | (path.leaf_index() as u256))
     let leaf = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ONE_NODE_INPUT))
     domain.fold<MODE>(leaf, path, signature: mut signature)
 }
@@ -390,17 +393,19 @@ fn recover_fors<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
 ) -> Digest<S::Wots::N>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    compression.write_word(offset: S::Wots::N, value: at.address(tag: FORS_ROOTS))
+    let base = at.address(tag: WOTS_HASH)
+    compression.write_word(offset: S::Wots::N, value: base)
+    compression.write_byte(offset: S::Wots::N + S::TAG_BYTE_OFFSET, value: FORS_ROOTS.downcast_truncate())
     let domain = at.fors_domain(seed_tail)
 
-    var comp = compression.cursor(offset: S::PREFIX)
     if let Mode::Unrolled = MODE {
         #[unroll]
         for opening in 0..S::FORS_TREES {
             let root = fors_tree<S, MODE>(domain, digest, opening, signature: mut signature)
-            comp.push_digest(root)
+            compression.write_word(offset: S::PREFIX + opening * S::Wots::N, value: root.raw)
         }
     } else {
+        var comp = compression.cursor(offset: S::PREFIX)
         #[unroll(never)]
         for opening in 0..S::FORS_TREES {
             let root = fors_tree<S, MODE>(domain, digest, opening, signature: mut signature)
@@ -410,7 +415,37 @@ fn recover_fors<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
     Digest<S::Wots::N>::from_raw(raw: compression.keccak(len: S::FORS_ROOTS_INPUT))
 }
 
+#[arithmetic(unchecked)]
+#[inline(never)]
+fn recover_wots_leaf<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
+    wots_base: u256,
+    current: Digest<S::Wots::N>,
+    proof: C,
+) -> Option<Digest<S::Wots::N>>
+    uses (work: mut WorkBuf, compression: mut LeafBuf)
+{
+    var sig = proof
+    // Write the shared base address into both scratchpads once, then patch only the tag byte.
+    compression.write_word(offset: S::Wots::N, value: wots_base)
+    compression.write_byte(offset: S::Wots::N + S::TAG_BYTE_OFFSET, value: WOTS_PK.downcast_truncate())
+    work.write_word(offset: S::Wots::N, value: wots_base)
+    work.write_byte(offset: S::Wots::N + S::TAG_BYTE_OFFSET, value: WOTS_ENC.downcast_truncate())
+    work.write_word(offset: S::PREFIX, value: current.raw)
+    sig.write_next_word(offset: S::ONE_NODE_INPUT, len: S::COUNTER_LEN)
+    let digest = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ENCODING_INPUT))
+
+    // Restore WOTS_HASH (tag 0) in work before running the chains.
+    work.write_byte(offset: S::Wots::N + S::TAG_BYTE_OFFSET, value: WOTS_HASH.downcast_truncate())
+    let domain = WotsDomain<S> {}
+    if let Mode::Compact = MODE {
+        wots_complete_compact<S::Wots, S::PREFIX>(digest, signature: mut sig, domain)
+    } else {
+        wots_leaf_inline<S::Wots, S::PREFIX>(digest, signature: sig, domain)
+    }
+}
+
 /// Encode the current root with its counter and complete the WOTS chains.
+#[arithmetic(unchecked)]
 #[inline(always)]
 fn recover_wots<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
     at: Position<S>,
@@ -419,20 +454,12 @@ fn recover_wots<S: SphincsParams, const MODE: Mode, C: ByteCursor>(
 ) -> Option<Digest<S::Wots::N>>
     uses (work: mut WorkBuf, compression: mut LeafBuf)
 {
-    work.write_word(offset: S::Wots::N, value: at.address(tag: WOTS_ENC))
-    work.write_word(offset: S::PREFIX, value: current.raw)
-    signature.write_next_word(offset: S::ONE_NODE_INPUT, len: S::COUNTER_LEN)
-    let digest = Digest<S::Wots::N>::from_raw(raw: work.keccak(len: S::ENCODING_INPUT))
-
-    // Stage WOTS_PK in compression and invariant WOTS_HASH prefix in work once.
-    compression.write_word(offset: S::Wots::N, value: at.address(tag: WOTS_PK))
-    work.write_word(offset: S::Wots::N, value: at.address(tag: WOTS_HASH))
-    let domain = WotsDomain<S> {}
-    if let Mode::Compact = MODE {
-        wots_complete_compact<S::Wots, S::PREFIX>(digest, signature: mut signature, domain)
-    } else {
-        wots_complete<S::Wots, S::PREFIX>(digest, signature: mut signature, domain)
+    let wots_base = at.address(tag: WOTS_HASH)
+    let Option::Some(leaf) = recover_wots_leaf<S, MODE>(wots_base, current, proof: signature) else {
+        return Option::None
     }
+    signature.advance(len: S::COUNTER_LEN + S::Wots::CHAINS_LEN)
+    Option::Some(leaf)
 }
 
 #[arithmetic(unchecked)]

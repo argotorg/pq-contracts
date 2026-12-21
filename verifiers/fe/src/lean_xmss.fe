@@ -69,6 +69,7 @@ pub(ingot) trait XmssParams {
     const NODE_INPUT_LEN: usize
     const EXPECTED_SIGNATURE_LEN: usize
     const EXPECTED_PERMUTATIONS: usize
+    const WORK_HAS_SEED_AFTER_HMSG: bool = false
 
     const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
     const INDEX_LEN: usize = 4
@@ -168,6 +169,7 @@ impl XmssParams for Parameters {
     const NODE_INPUT_LEN: usize = Self::PREFIX_LEN + 2 * Self::Wots::N
     const EXPECTED_SIGNATURE_LEN: usize = 1556
     const EXPECTED_PERMUTATIONS: usize = 100
+    const WORK_HAS_SEED_AFTER_HMSG: bool = true
 
     #[inline(always)]
     fn hash_msg<M: ByteSlice, C: ByteCursor>(
@@ -318,7 +320,11 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
         message,
     )
 
-    var step = hmsg.into_step_phase(seed)
+    var step = if X::WORK_HAS_SEED_AFTER_HMSG {
+        hmsg.into_step_phase_with_work_seed(seed)
+    } else {
+        hmsg.into_step_phase(seed)
+    }
     step.with_steps(XmssStepOp<X, S::Cursor> {
         seed,
         root,
