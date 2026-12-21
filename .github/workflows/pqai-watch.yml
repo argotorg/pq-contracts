@@ -1,0 +1,63 @@
+name: pqai-watch
+
+# Records upstream changes in pqai/upstream.lock and proposes them in a pull request.
+#
+# Scheduled workflows run only from the default branch, and the pull request
+# goes into the branch the workflow ran on. The setting "Allow GitHub Actions to
+# create and approve pull requests" must be on, or `gh pr create` fails. The
+# organization-level setting (Organization settings, Actions, General) is what
+# controls it: while the organization has it off, the repository setting cannot
+# be turned on.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      PQAI: pqai/tool/target/release/pqai
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      BRANCH: pqai/upstream-watch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pqai/tool
+      - name: Build pqai
+        run: cargo build --release --locked --manifest-path pqai/tool/Cargo.toml
+      - name: Compute upstream state
+        run: $PQAI drift --write --report "$RUNNER_TEMP/drift.md"
+      - name: Commit the lock file and open or update the pull request
+        env:
+          BASE: ${{ github.ref_name }}
+        run: |
+          if [ -z "$(git status --porcelain -- pqai/upstream.lock)" ]; then
+            echo "pqai/upstream.lock is unchanged"
+            exit 0
+          fi
+          if git fetch --quiet origin "$BRANCH" && git diff --quiet FETCH_HEAD -- pqai/upstream.lock; then
+            echo "$BRANCH already holds this lock file"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add pqai/upstream.lock
+          git commit -m "Record upstream proposal changes"
+          git push --force origin "$BRANCH"
+          existing=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "Upstream proposal changes" --body-file "$RUNNER_TEMP/drift.md"
+          else
+            gh pr create --base "$BASE" --head "$BRANCH" --title "Upstream proposal changes" --body-file "$RUNNER_TEMP/drift.md"
+          fi

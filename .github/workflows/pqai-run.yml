@@ -1,0 +1,217 @@
+name: pqai-run
+
+# Runs the active cases of pqai/cases.toml for each applicable profile.
+# Network cases run in the GitHub environment named by the profile, whose
+# secret FUNDER_KEY pays for them.
+on:
+  workflow_dispatch:
+    inputs:
+      layer:
+        description: Which layer to run
+        type: choice
+        options: [all, compile, execute, network]
+        default: all
+      profile:
+        description: Profile to run; empty means every applicable profile
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  PQAI: ${{ github.workspace }}/pqai/tool/target/release/pqai
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      local: ${{ steps.matrix.outputs.local }}
+      network: ${{ steps.matrix.outputs.network }}
+      has_local: ${{ steps.matrix.outputs.has_local }}
+      has_network: ${{ steps.matrix.outputs.has_network }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pqai/tool
+      - name: Build pqai
+        run: cargo build --release --locked --manifest-path pqai/tool/Cargo.toml
+      - name: Plan the matrices
+        id: matrix
+        env:
+          LAYER: ${{ inputs.layer }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          args=()
+          if [ -n "$PROFILE" ]; then args+=(--profile "$PROFILE"); fi
+          all=$($PQAI matrix "${args[@]}")
+          pick() { jq -c --arg layer "$LAYER" "$1" <<<"$all"; }
+          local_matrix=$(pick '{include: [.include[] | select(.layer != "network" and ($layer == "all" or .layer == $layer))]}')
+          network_matrix=$(pick '{include: [.include[] | select(.layer == "network" and ($layer == "all" or .layer == $layer))]}')
+          {
+            echo "local=$local_matrix"
+            echo "network=$network_matrix"
+            echo "has_local=$(jq '.include | length > 0' <<<"$local_matrix")"
+            echo "has_network=$(jq '.include | length > 0' <<<"$network_matrix")"
+          } >> "$GITHUB_OUTPUT"
+          echo "$local_matrix"
+          echo "$network_matrix"
+
+  local:
+    needs: plan
+    if: needs.plan.outputs.has_local == 'true'
+    name: ${{ matrix.case }} on ${{ matrix.profile }} (${{ matrix.param_index }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.local) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pqai/tool
+      - name: Build pqai
+        run: cargo build --release --locked --manifest-path pqai/tool/Cargo.toml
+      - name: Find the pins of the needed components
+        id: pins
+        env:
+          CASE: ${{ matrix.case }}
+          PROFILE: ${{ matrix.profile }}
+          NEEDS: ${{ toJSON(matrix.needs) }}
+        run: |
+          out=$($PQAI run "$CASE" --profile "$PROFILE" --dry-run)
+          key=""
+          paths=""
+          for n in $(jq -r '.[]' <<<"$NEEDS"); do
+            var=$(tr 'a-z-' 'A-Z_' <<<"$n")
+            commit=$(sed -n "s/^PQAI_${var}_COMMIT=//p" <<<"$out")
+            key+="$n-${commit:0:12}_"
+            paths+=".pqai-work/$n-${commit:0:12}"$'\n'
+          done
+          {
+            echo "key=$key"
+            echo "paths<<EOF"
+            printf '%s' "$paths"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          if [[ ${{ contains(matrix.toolchains, 'go') }} == true ]]; then
+            repo=$(sed -n 's/^PQAI_SPAMOOR_REPO=//p' <<<"$out")
+            commit=$(sed -n 's/^PQAI_SPAMOOR_COMMIT=//p' <<<"$out")
+            version=$(curl -fsSL "https://raw.githubusercontent.com/${repo#https://github.com/}/$commit/go.mod" | sed -n 's/^go \([0-9][0-9.]*\)$/\1/p')
+            echo "go_version=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: contains(matrix.toolchains, 'go')
+        with:
+          go-version: ${{ steps.pins.outputs.go_version }}
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        if: contains(matrix.tools, 'foundry')
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.pins.outputs.key != ''
+        with:
+          path: ${{ steps.pins.outputs.paths }}
+          key: pqai-${{ runner.os }}-${{ steps.pins.outputs.key }}
+      - name: Build the needed components
+        env:
+          NEEDS: ${{ toJSON(matrix.needs) }}
+        run: |
+          for n in $(jq -r '.[]' <<<"$NEEDS"); do
+            $PQAI build "$n"
+          done
+      - name: Run the case
+        env:
+          CASE: ${{ matrix.case }}
+          PROFILE: ${{ matrix.profile }}
+          INDEX: ${{ matrix.param_index }}
+        run: $PQAI run "$CASE" --profile "$PROFILE" --param-index "$INDEX"
+
+  network:
+    needs: plan
+    if: needs.plan.outputs.has_network == 'true'
+    name: ${{ matrix.case }} on ${{ matrix.profile }} (${{ matrix.param_index }})
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.environment }}
+    # One funding key pays for every network case, so they run one at a time.
+    concurrency:
+      group: pqai-network
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.network) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pqai/tool
+      - name: Build pqai
+        run: cargo build --release --locked --manifest-path pqai/tool/Cargo.toml
+      - name: Find the pins of the needed components
+        id: pins
+        env:
+          CASE: ${{ matrix.case }}
+          PROFILE: ${{ matrix.profile }}
+          NEEDS: ${{ toJSON(matrix.needs) }}
+        run: |
+          out=$($PQAI run "$CASE" --profile "$PROFILE" --dry-run)
+          key=""
+          paths=""
+          for n in $(jq -r '.[]' <<<"$NEEDS"); do
+            var=$(tr 'a-z-' 'A-Z_' <<<"$n")
+            commit=$(sed -n "s/^PQAI_${var}_COMMIT=//p" <<<"$out")
+            key+="$n-${commit:0:12}_"
+            paths+=".pqai-work/$n-${commit:0:12}"$'\n'
+          done
+          {
+            echo "key=$key"
+            echo "paths<<EOF"
+            printf '%s' "$paths"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          if [[ ${{ contains(matrix.toolchains, 'go') }} == true ]]; then
+            repo=$(sed -n 's/^PQAI_SPAMOOR_REPO=//p' <<<"$out")
+            commit=$(sed -n 's/^PQAI_SPAMOOR_COMMIT=//p' <<<"$out")
+            version=$(curl -fsSL "https://raw.githubusercontent.com/${repo#https://github.com/}/$commit/go.mod" | sed -n 's/^go \([0-9][0-9.]*\)$/\1/p')
+            echo "go_version=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: contains(matrix.toolchains, 'go')
+        with:
+          go-version: ${{ steps.pins.outputs.go_version }}
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        if: contains(matrix.tools, 'foundry')
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.pins.outputs.key != ''
+        with:
+          path: ${{ steps.pins.outputs.paths }}
+          key: pqai-${{ runner.os }}-${{ steps.pins.outputs.key }}
+      - name: Build the needed components
+        env:
+          NEEDS: ${{ toJSON(matrix.needs) }}
+        run: |
+          for n in $(jq -r '.[]' <<<"$NEEDS"); do
+            $PQAI build "$n"
+          done
+      - name: Run the case
+        env:
+          CASE: ${{ matrix.case }}
+          PROFILE: ${{ matrix.profile }}
+          INDEX: ${{ matrix.param_index }}
+          FUNDER_KEY: ${{ secrets.FUNDER_KEY }}
+        run: $PQAI run "$CASE" --profile "$PROFILE" --param-index "$INDEX"
