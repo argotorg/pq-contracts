@@ -9,7 +9,7 @@ fi
 solcore=$1 std_root=$2 solc=$3 sonatina=$4 output=$5
 shift 5
 if (( $# == 0 )); then
-    set -- LeanSphincs160 LeanSphincs160Eip8141 PrimitiveChecks
+    set -- LeanXmss160 LeanSphincs160 LeanSphincs160Eip8141 PrimitiveChecks
 fi
 source_dir=$(cd -- "$(dirname -- "$0")/src" && pwd)
 mkdir -p -- "$output/yul" "$output/sonatina"

@@ -51,7 +51,8 @@ pub(ingot) const fn valid_xmss(
     expected_permutations: usize,
 ) -> bool {
     digest_len > 0 && digest_len <= 32
-        && ((address_len == 16 && message_len == 32) || (address_len == 22 && message_len == 36))
+        && ((address_len == 16 && message_len == 32)
+            || (address_len == 22 && (message_len == 36 || message_len == 40)))
         // The full 32-bit signature index is a local leaf number.
         && height == 32
         && signature_len == expected_signature_len
@@ -70,6 +71,8 @@ pub(ingot) trait XmssParams {
     const EXPECTED_SIGNATURE_LEN: usize
     const EXPECTED_PERMUTATIONS: usize
     const WORK_HAS_SEED_AFTER_HMSG: bool = false
+    const SEED_FIRST: bool = false
+    const BIG_ENDIAN_INDEX: bool = false
 
     const PUBLIC_KEY_LEN: usize = 2 * Self::Wots::N
     const INDEX_LEN: usize = 4
@@ -303,10 +306,19 @@ pub(ingot) fn verify_with<X: XmssParams, K: ByteSlice, M: ByteSlice, S: Signatur
     }
 
     var cursor = signature.cursor()
-    let root = read_slice_digest<X::Wots::N>(bytes: public_key, offset: 0)
-    let seed = read_slice_digest<X::Wots::N>(bytes: public_key, offset: X::Wots::N)
+    let first_key = read_slice_digest<X::Wots::N>(bytes: public_key, offset: 0)
+    let second_key = read_slice_digest<X::Wots::N>(bytes: public_key, offset: X::Wots::N)
+    let (seed, root) = if X::SEED_FIRST {
+        (first_key, second_key)
+    } else {
+        (second_key, first_key)
+    }
     let raw_index = cursor.take_be_u32()
-    let leaf_index: u32 = swap_bytes(raw_index)
+    let leaf_index: u32 = if X::BIG_ENDIAN_INDEX {
+        raw_index
+    } else {
+        swap_bytes(raw_index)
+    }
 
     var hmsg = HMsgPhase<X::MESSAGE_INPUT_LEN, X::LEAF_INPUT_LEN>::new()
     let (digest, cursor) = hmsg.with_hmsg(

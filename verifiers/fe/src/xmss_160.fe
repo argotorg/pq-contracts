@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Upstream 160-bit single-tree leanXMSS profile (`ethereum/lean-xmss`:
+//! `n = 20`, `h = 32`, `w = 4`, `v = 80`, `T = 160`, 40-byte key and message, 2,264-byte signature).
+
+use core::{Copy, MemSpan}
+use std::abi::CalldataBytesView
+use std::evm::calldata::CallData
+use std::evm::effects::revert_empty
+use ingot::contracts::BYTES_HEAD_END
+use ingot::inputs::CalldataBytes
+use ingot::lean_xmss::{XmssParams, verify_with}
+use ingot::meta_gen::pack_domain_frame
+use ingot::primitives::{
+    ByteCursor,
+    ByteSlice,
+    ChainStep,
+    Digest,
+    LeafBuf,
+    NodeStep,
+    Preimage,
+    SignatureInput,
+    WorkBuf,
+    WotsParams,
+    WotsSpec,
+}
+
+// FIPS 205 compressed address types at layer 0, tree 0.
+const ADRS_CHAIN: u32 = 0
+const ADRS_WOTS_PK: u32 = 1
+const ADRS_TREE: u32 = 2
+
+// Compile-time framed message prefix:
+// 0x00 || 0x12 || "leanXMSS:160-v1" || 0x000000 (20 bytes, left-aligned in u256).
+const CONTEXT: [u8; 18] = [
+    b'l', b'e', b'a', b'n', b'X', b'M', b'S', b'S', b':', b'1', b'6', b'0', b'-', b'v', b'1',
+    0, 0, 0,
+]
+const FRAME_LEN: usize = 2 + 18
+const FRAME_WORDS: [u256; 1] = pack_domain_frame<18, 1>(CONTEXT)
+pub(ingot) const FRAME_WORD: u256 = FRAME_WORDS[0]
+
+#[inline(always)]
+pub(ingot) fn adrs_base(typ: u32, keypair: u32) -> u256 {
+    ((typ as u256) << 176) | ((keypair as u256) << 144)
+}
+
+pub(ingot) struct Parameters {}
+
+pub(ingot) struct Domain<X: XmssParams> {
+    adrs_word_base: u256,
+}
+
+impl<X: XmssParams> Copy for Domain<X> {}
+
+impl<X: XmssParams> ChainStep<X::Wots::N> for Domain<X> {
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn prepare_chain(self, chain: usize)
+        uses (work: mut WorkBuf)
+    {
+        // `chain < 80 < 256` sits in the low byte of word2 (`PREFIX_LEN - 5 = 37`).
+        work.write_byte(offset: X::PREFIX_LEN - 5, value: chain.downcast_truncate())
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn step_hash(
+        self,
+        chain: usize,
+        from: usize,
+        value: Digest<X::Wots::N>,
+    ) -> Digest<X::Wots::N>
+        uses (work: mut WorkBuf)
+    {
+        // `from < 3` sits in the low byte of word3 (`PREFIX_LEN - 1 = 41`).
+        work.write_byte(offset: X::PREFIX_LEN - 1, value: from.downcast_truncate())
+        work.write_word(offset: X::PREFIX_LEN, value: value.raw)
+        Digest<X::Wots::N>::from_raw(raw: work.keccak(len: X::CHAIN_INPUT_LEN))
+    }
+}
+
+impl<X: XmssParams> NodeStep<X::Wots::N> for Domain<X> {
+    const PREFIX: usize = X::PREFIX_LEN
+    const NODE_INPUT_LEN: usize = X::NODE_INPUT_LEN
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn write_node_adrs(self, height: usize, index: u64)
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(
+            offset: X::PREFIX_LEN - 32,
+            value: self.adrs_word_base | ((height as u256) << 32) | (index as u256),
+        )
+    }
+}
+
+impl XmssParams for Parameters {
+    type Wots = WotsSpec<20, 2, 160, false>
+    type Domain = Domain<Self>
+    const ADDRESS_LEN: usize = 22
+    const HEIGHT: usize = 32
+    const MESSAGE_LEN: usize = 40
+    const MESSAGE_INPUT_LEN: usize = 3 * Self::Wots::N + FRAME_LEN + Self::MESSAGE_LEN + Self::INDEX_LEN
+    const CHAIN_INPUT_LEN: usize = Self::PREFIX_LEN + Self::Wots::N
+    const NODE_INPUT_LEN: usize = Self::PREFIX_LEN + 2 * Self::Wots::N
+    const EXPECTED_SIGNATURE_LEN: usize = 2264
+    const EXPECTED_PERMUTATIONS: usize = 126
+    const SEED_FIRST: bool = true
+    const BIG_ENDIAN_INDEX: bool = true
+
+    #[inline(always)]
+    fn hash_msg<M: ByteSlice, C: ByteCursor>(
+        seed: Digest<20>,
+        root: Digest<20>,
+        message: M,
+        cursor: mut C,
+        raw_index: u32,
+        leaf_index: u32,
+    ) -> Digest<20>
+        uses (work: mut WorkBuf)
+    {
+        // Keccak(R(20) || P(20) || root(20) || FRAME(20) || M(40) || BE_32(e))[0..20] (124 B).
+        var input = Preimage::new()
+        input.push_from(mut cursor, len: Self::Wots::N)
+        input.push_digest(seed)
+        input.push_digest(root)
+        input.push_domain_frame<18, 1>(FRAME_WORDS)
+        input.push_message(message, len: Self::MESSAGE_LEN)
+        input.push_word((leaf_index as u256) << 224, len: Self::INDEX_LEN)
+        Digest<20>::from_raw(raw: input.hash())
+    }
+
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn prepare_wots(
+        seed: Digest<20>,
+        raw_index: u32,
+        leaf_index: u32,
+    ) -> Domain<Self>
+        uses (work: mut WorkBuf, compression: mut LeafBuf)
+    {
+        compression.write_word(offset: Self::Wots::N, value: adrs_base(typ: ADRS_WOTS_PK, keypair: leaf_index))
+        work.write_word(offset: Self::Wots::N, value: adrs_base(typ: ADRS_CHAIN, keypair: leaf_index))
+        let seed_tail = (seed.raw >> ((32 - Self::Wots::N) * 8) as u256) << (Self::ADDRESS_LEN * 8) as u256
+        let tree_adrs_word = seed_tail | (adrs_base(typ: ADRS_TREE, keypair: 0) >> ((32 - Self::ADDRESS_LEN) * 8) as u256)
+        Domain<Self> { adrs_word_base: tree_adrs_word }
+    }
+
+    #[inline(always)]
+    fn prepare_merkle()
+        uses (work: mut WorkBuf)
+    {}
+}
+
+pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
+pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
+pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
+
+const KEY_START: u256 = BYTES_HEAD_END + 32
+const KEY_END: u256 = KEY_START + PUBLIC_KEY_LEN as u256
+const MSG_START: u256 = KEY_END + (32 - (PUBLIC_KEY_LEN % 32)) as u256 + 32
+const MSG_END: u256 = MSG_START + MESSAGE_LEN as u256
+const SIG_START: u256 = MSG_END + (32 - (MESSAGE_LEN % 32)) as u256 + 32
+const SIG_END: u256 = SIG_START + SIGNATURE_LEN as u256
+const CANONICAL_CALLDATA_LEN: u256 = SIG_END + (32 - (SIGNATURE_LEN % 32)) as u256
+
+/// Canonical Geas calldata entry point matching `ethereum/lean-xmss` (`0xde8f50a1`,
+/// exact 2,596 bytes, offsets 0x60/0xc0/0x120, lengths 40/40/2,264, zero padding).
+/// Reverts on malformed calldata or wrong lengths; returns false on off-sum or root mismatch.
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_canonical(
+    key: CalldataBytesView,
+    message: CalldataBytesView,
+    signature: CalldataBytesView,
+) -> bool {
+    let bad_len = (key.len() ^ PUBLIC_KEY_LEN)
+        | (message.len() ^ MESSAGE_LEN)
+        | (signature.len() ^ SIGNATURE_LEN)
+    let cd = CallData::new()
+    let bad_layout = (key.start() ^ KEY_START)
+        | (message.start() ^ MSG_START)
+        | (signature.start() ^ SIG_START)
+        | (cd.word_at(KEY_END) >> ((PUBLIC_KEY_LEN % 32) * 8) as u256)
+        | (cd.word_at(MSG_END) >> ((MESSAGE_LEN % 32) * 8) as u256)
+        | (cd.word_at(SIG_END) >> ((SIGNATURE_LEN % 32) * 8) as u256)
+        | (cd.len() ^ CANONICAL_CALLDATA_LEN)
+    if ((bad_len as u256) | bad_layout) != 0 {
+        revert_empty()
+    }
+
+    verify_with<Parameters>(
+        public_key: CalldataBytes { start: KEY_START, len: PUBLIC_KEY_LEN },
+        message: CalldataBytes { start: MSG_START, len: MESSAGE_LEN },
+        signature: CalldataBytes { start: SIG_START, len: SIGNATURE_LEN },
+    )
+}
+
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
+    public_key: K,
+    message: M,
+    signature: S,
+) -> bool {
+    verify_with<Parameters>(public_key, message, signature)
+}
+
+pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
+    verify_slices(public_key, message, signature)
+}

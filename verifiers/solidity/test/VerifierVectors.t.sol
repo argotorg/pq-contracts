@@ -2,8 +2,16 @@
 pragma solidity ^0.8.24;
 
 import {LeanSphincs160, LeanSphincs160Eip8141} from "../src/LeanSphincs.sol";
+import {LeanXmss160} from "../src/LeanXmss160.sol";
 import {LeanSphincs as ReferenceLeanSphincs160} from "../reference/sphincs-160/LeanSphincs.sol";
 import {Sphincs160Vectors, Sphincs160Eip8141Vectors} from "./VerifierVectors.sol";
+import {Xmss160Vectors} from "./Xmss160Vectors.sol";
+
+contract ClassicXmss160Test is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return address(new LeanXmss160());
+    }
+}
 
 contract ClassicSphincs160Test is Sphincs160Vectors {
     function deploySphincs160() internal override returns (address) {

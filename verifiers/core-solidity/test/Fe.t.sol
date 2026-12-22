@@ -7,6 +7,7 @@ import {
     Sphincs160Vectors,
     Sphincs160Eip8141Vectors
 } from "verifier-tests/VerifierVectors.sol";
+import {Xmss160Vectors} from "verifier-tests/Xmss160Vectors.sol";
 import {
     XmssVectors,
     Xmss144Vectors,
@@ -24,6 +25,12 @@ interface FixedSplitWordsVerifier {
         external
         view
         returns (bool);
+}
+
+contract FeXmss160Test is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss160Verifier");
+    }
 }
 
 contract FeXmssTest is XmssVectors {

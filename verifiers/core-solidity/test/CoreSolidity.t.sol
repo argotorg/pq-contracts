@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Vm, Sphincs160Vectors, Sphincs160Eip8141Vectors} from "verifier-tests/VerifierVectors.sol";
+import {Xmss160Vectors} from "verifier-tests/Xmss160Vectors.sol";
 
 library CoreSolidity {
     function deploy(Vm vm, string memory backend, string memory name) internal returns (address target) {
@@ -11,6 +12,18 @@ library CoreSolidity {
             target := create(0, add(creation, 32), mload(creation))
         }
         require(target.code.length != 0, "Core Solidity deployment failed");
+    }
+}
+
+contract YulXmss160Test is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "yul", "LeanXmss160");
+    }
+}
+
+contract SonatinaXmss160Test is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "sonatina", "LeanXmss160");
     }
 }
 
