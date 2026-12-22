@@ -86,13 +86,19 @@ contract LeanXmss160 {
             cdPtr = cdPtr + 20;
             if (digit < 3) {
                 mstore8(buf + 37, chain);
-                let step: word = digit;
-                while (step < 3) {
-                    mstore8(buf + 41, step);
+                if (digit == 0) {
+                    mstore8(buf + 41, 0);
                     mstore(buf + 42, val);
                     val = keccak256(buf, 62);
-                    step = step + 1;
                 }
+                if (digit <= 1) {
+                    mstore8(buf + 41, 1);
+                    mstore(buf + 42, val);
+                    val = keccak256(buf, 62);
+                }
+                mstore8(buf + 41, 2);
+                mstore(buf + 42, val);
+                val = keccak256(buf, 62);
             }
             mstore(endPtr, val);
             endPtr = endPtr + 20;

@@ -33,6 +33,12 @@ contract FeXmss160Test is Xmss160Vectors {
     }
 }
 
+contract FeXmss160CompactTest is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss160CompactVerifier");
+    }
+}
+
 contract FeXmssTest is XmssVectors {
     function deployXmss() internal override returns (address) {
         return CoreSolidity.deploy(vm, "fe", "LeanXmssBytesVerifier");

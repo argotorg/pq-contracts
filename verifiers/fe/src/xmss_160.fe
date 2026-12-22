@@ -18,10 +18,12 @@ use ingot::primitives::{
     LeafBuf,
     NodeStep,
     Preimage,
+    Scratch,
     SignatureInput,
     WorkBuf,
     WotsParams,
     WotsSpec,
+    wots_digit_sum,
 }
 
 // FIPS 205 compressed address types at layer 0, tree 0.
@@ -165,16 +167,13 @@ const SIG_START: u256 = MSG_END + (32 - (MESSAGE_LEN % 32)) as u256 + 32
 const SIG_END: u256 = SIG_START + SIGNATURE_LEN as u256
 const CANONICAL_CALLDATA_LEN: u256 = SIG_END + (32 - (SIGNATURE_LEN % 32)) as u256
 
-/// Canonical Geas calldata entry point matching `ethereum/lean-xmss` (`0xde8f50a1`,
-/// exact 2,596 bytes, offsets 0x60/0xc0/0x120, lengths 40/40/2,264, zero padding).
-/// Reverts on malformed calldata or wrong lengths; returns false on off-sum or root mismatch.
 #[arithmetic(unchecked)]
 #[inline(always)]
-pub(ingot) fn verify_canonical(
+fn check_canonical(
     key: CalldataBytesView,
     message: CalldataBytesView,
     signature: CalldataBytesView,
-) -> bool {
+) {
     let bad_len = (key.len() ^ PUBLIC_KEY_LEN)
         | (message.len() ^ MESSAGE_LEN)
         | (signature.len() ^ SIGNATURE_LEN)
@@ -189,12 +188,120 @@ pub(ingot) fn verify_canonical(
     if ((bad_len as u256) | bad_layout) != 0 {
         revert_empty()
     }
+}
+
+/// Canonical Geas calldata entry point matching `ethereum/lean-xmss` (`0xde8f50a1`,
+/// exact 2,596 bytes, offsets 0x60/0xc0/0x120, lengths 40/40/2,264, zero padding).
+/// Reverts on malformed calldata or wrong lengths; returns false on off-sum or root mismatch.
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_canonical(
+    key: CalldataBytesView,
+    message: CalldataBytesView,
+    signature: CalldataBytesView,
+) -> bool {
+    check_canonical(key, message, signature)
 
     verify_with<Parameters>(
         public_key: CalldataBytes { start: KEY_START, len: PUBLIC_KEY_LEN },
         message: CalldataBytes { start: MSG_START, len: MESSAGE_LEN },
         signature: CalldataBytes { start: SIG_START, len: SIGNATURE_LEN },
     )
+}
+
+/// Rolled compact variant matching `ethereum/lean-xmss`'s small-bytecode design:
+/// single rolled 80-chain WOTS loop with straight-line 3-step fallthrough and
+/// single rolled 32-level Merkle loop with branchless child slot placement.
+#[arithmetic(unchecked)]
+#[inline(always)]
+pub(ingot) fn verify_canonical_rolled(
+    key: CalldataBytesView,
+    message: CalldataBytesView,
+    signature: CalldataBytesView,
+) -> bool {
+    check_canonical(key, message, signature)
+
+    let cd = CallData::new()
+    let seed = cd.word_at(KEY_START)
+    let root = cd.word_at(KEY_START + 20)
+    let e: u32 = (cd.word_at(SIG_START) >> 224).downcast_truncate()
+
+    // Phase 1: H_msg = keccak256(R(20) || P(20) || root(20) || FRAME(20) || M(40) || BE32(e)).
+    var work = Scratch<124>::new()
+    work.write_word(offset: 0, value: cd.word_at(SIG_START + 4))
+    work.write_word(offset: 20, value: seed)
+    work.write_word(offset: 40, value: root)
+    work.write_word(offset: 60, value: FRAME_WORD)
+    work.write_word(offset: 80, value: cd.word_at(MSG_START))
+    work.write_word(offset: 112, value: cd.word_at(MSG_START + 32))
+    work.write_word(offset: 120, value: (e as u256) << 224)
+    let digest = Digest<20>::from_raw(raw: work.keccak(len: 124))
+
+    if wots_digit_sum<WotsSpec<20, 2, 160, false>>(digest) != 160 {
+        return false
+    }
+
+    // Phase 2: rolled WOTS+C loop with straight-line 3-step fallthrough.
+    let ots_base = adrs_base(typ: ADRS_CHAIN, keypair: e)
+    var leaf_buf = Scratch<1642>::new()
+    work.write_word(offset: 0, value: seed)
+    work.write_word(offset: 20, value: ots_base)
+    leaf_buf.write_word(offset: 0, value: seed)
+    leaf_buf.write_word(offset: 20, value: adrs_base(typ: ADRS_WOTS_PK, keypair: e))
+
+    var rem = digest.raw
+    var cd_ptr: u256 = SIG_START + 24
+    var end_off: usize = 42
+    #[unroll(never)]
+    for chain in 0..80 {
+        let digit = rem >> 254
+        rem <<= 2
+        var val = cd.word_at(cd_ptr)
+        cd_ptr += 20
+        if digit < 3 {
+            work.write_byte(offset: 37, value: chain.downcast_truncate())
+            if digit == 0 {
+                work.write_byte(offset: 41, value: 0)
+                work.write_word(offset: 42, value: val)
+                val = work.keccak(len: 62)
+            }
+            if digit <= 1 {
+                work.write_byte(offset: 41, value: 1)
+                work.write_word(offset: 42, value: val)
+                val = work.keccak(len: 62)
+            }
+            work.write_byte(offset: 41, value: 2)
+            work.write_word(offset: 42, value: val)
+            val = work.keccak(len: 62)
+        }
+        leaf_buf.write_word(offset: end_off, value: val)
+        end_off += 20
+    }
+
+    var current = leaf_buf.keccak(len: 1642)
+
+    // Phase 3: rolled Merkle loop with branchless child slot placement (42 ^ 20 == 62).
+    let tree_base = ((seed >> 96) << 176) | (adrs_base(typ: ADRS_TREE, keypair: 0) >> 80)
+    var sib_ptr: u256 = SIG_START + 1624
+    var idx = e
+    #[unroll(never)]
+    for h in 1..33 {
+        let parity = (idx & 1) as usize
+        idx >>= 1
+        work.write_word(offset: 10, value: tree_base | ((h as u256) << 32) | (idx as u256))
+        let sib = cd.word_at(sib_ptr)
+        sib_ptr += 20
+        if parity == 0 {
+            work.write_word(offset: 42, value: current)
+            work.write_word(offset: 62, value: sib)
+        } else {
+            work.write_word(offset: 42, value: sib)
+            work.write_word(offset: 62, value: current)
+        }
+        current = work.keccak(len: 82)
+    }
+
+    (current >> 96) == (root >> 96)
 }
 
 pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(

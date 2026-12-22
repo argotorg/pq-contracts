@@ -282,6 +282,14 @@ pub contract LeanXmss160Verifier {
     }
 }
 
+pub contract LeanXmss160CompactVerifier {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            xmss_160::verify_canonical_rolled(key, message, signature)
+        }
+    }
+}
+
 pub contract LeanSphincs160CompactBytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
