@@ -1,6 +1,15 @@
 # Signature verifiers
 
-Each implementation shares its Keccak, WOTS+C, and Merkle path code across the five schemes. The published EIP-8141 leanSPHINCS design (`ethereum/lean-sphincs` at `e03316d`: 18-byte nodes, 36-byte public keys and messages, 5,646-byte signatures; `sphincs_v2` in Fe, `LeanSphincsV2` in Solidity and Core Solidity) is exposed both through the `verify(bytes,bytes,bytes)` comparison ABI and through the raw 5,746-byte EIP-8141 protocol verifier interface (`LeanSphincsEip8141`: `key || msg || pk || signature`, checking `key == keccak256(pk)`, signing `msg || 0x00000000`, returning empty on accept, reverting on reject). Alongside it, the upstream `sphincs-160` design (`ethereum/lean-sphincs` at `b8baf1b`, PR #90: 20-byte nodes, 40-byte public keys and messages, 6,772-byte signatures, FORS 17×10, layers 5+5+20, WOTS+C 40 chains / target sum 375; `sphincs_160` / `LeanSphincs160` and the proposed 6,876-byte `LeanSphincs160Eip8141` protocol verifier adaptation signing `msg || 0x0000000000000000`) is implemented in all three languages. The earlier pre-2026-12-11 leanSPHINCS design (16-byte nodes, 32-byte key and message, 7,740-byte signature; `sphincs_v1` / `LeanSphincsV1`) and both 128-bit and 144-bit EIP-8483 leanXMSS profiles are kept alongside them for benchmark comparison.
+Active Core Solidity and Classic Solidity targets focus on the upstream 160-bit parameter sets (20-byte nodes, 40-byte public keys, and 40-byte messages). Superseded 128-bit and 144-bit Core Solidity and Classic Solidity verifiers, the 144-bit Solidity reference, and their vector harnesses have been moved to [deprecated/](deprecated/) so they remain readable for reference while active builds stay clean. `verifiers/fe/` still retains the earlier profiles pending rebase of the open Fe verifier pull requests.
+
+## Comparable standalone vs EIP-8141 protocol interfaces
+
+For `leanSPHINCS-160` (`ethereum/lean-sphincs`: FORS 17×10, layers 5+5+20, WOTS+C 40 chains, target sum 375, 6,772-byte signatures), two distinct interfaces are kept because they serve different callers:
+
+- **Standalone verifiers (compare directly against upstream):** `LeanSphincs160` (Core Solidity and Classic Solidity, `verify(bytes,bytes,bytes) -> bool`), `LeanSphincs160BytesVerifier` (Fe, `verify(bytes,bytes,bytes) -> bool`), and `LeanSphincs160Verifier` (Fe, fixed-width ABI matching the upstream Solidity reference). Use these for apples-to-apples comparisons against the upstream standalone Geas verifier in `ethereum/lean-sphincs`.
+- **EIP-8141 `PROOF`-frame wrappers (do not mix into standalone comparisons):** `LeanSphincs160Eip8141` (all three languages). Accepts raw packed calldata `key (32 B) || msg (32 B) || pk (40 B) || signature (6,772 B)` (6,876 bytes total), checks `key == keccak256(pk)`, pads `msg` with eight trailing zero bytes to 40 bytes, returns empty data on accept, and reverts on reject. It is slightly smaller and cheaper than the standalone ABI because it skips dynamic ABI decoding and always zero-pads the final eight message bytes.
+
+For `leanXMSS-160` (`ethereum/lean-xmss`, `ethereum/sys-asm` #62), only the upstream standalone Geas verifier exists so far; Core Solidity and Classic Solidity implementations have not been added yet.
 
 Every implementation passes the reference vectors and mutation sets, including the `ethereum/lean-sphincs@e03316d` Solidity and Lean vectors, `leanEthereum/leanVM@bindings-v0.23.0-beta.3` known answers, `tests-hegota-devnet@v0.1.0` protocol-verifier fixtures, and the `ethereum/lean-sphincs@b8baf1b` (`sphincs-160`) Solidity (37 Python), Lean (4 Spec), and 9 EIP-8141 32-byte-message protocol fixtures. Gas and size per scheme and compiler are in [Benchmarks](../BENCHMARKS.md#signature-verifiers).
 
@@ -20,11 +29,11 @@ forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 To favor execution gas over deployment size, rebuild both Core Solidity protocol verifiers with a Sonatina compiler that supports `--optimize-runs`.
 
 ```sh
-SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincsEip8141 LeanSphincs160Eip8141
-forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract 'SonatinaSphincs(160)?Eip8141Test' -vv
+SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincs160Eip8141
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract 'SonatinaSphincs160Eip8141Test' -vv
 ```
 
-The default is `-O 2`. Both protocol gas tests measure a warm call on the first valid fixture. The 144-bit test also reports the most expensive of its four valid fixtures. A frame transaction also pays for the rest of verification.
+The default is `-O 2`. The protocol gas test measures a warm call on the first valid fixture. A frame transaction also pays for the rest of verification.
 
 The Fe builds run in the same Foundry harness as the others, through `verify(bytes,bytes,bytes)`, the fixed-width ABIs, and the raw 5,746-byte `LeanSphincsEip8141` and 6,876-byte `LeanSphincs160Eip8141` fallbacks. The Fe and Core Solidity (Sonatina) builds share a backend.
 
