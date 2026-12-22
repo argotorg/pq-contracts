@@ -4,14 +4,16 @@ pragma solidity ^0.8.24;
 import {CoreSolidity} from "./CoreSolidity.t.sol";
 import {
     VerifierVectors,
+    Sphincs160Vectors,
+    Sphincs160Eip8141Vectors
+} from "verifier-tests/VerifierVectors.sol";
+import {
     XmssVectors,
     Xmss144Vectors,
     SphincsV1Vectors,
     SphincsV2Vectors,
-    SphincsEip8141Vectors,
-    Sphincs160Vectors,
-    Sphincs160Eip8141Vectors
-} from "verifier-tests/VerifierVectors.sol";
+    SphincsEip8141Vectors
+} from "deprecated-tests/DeprecatedVerifierVectors.sol";
 
 interface Fixed32Verifier {
     function verify(bytes32 key, bytes32 message, bytes calldata signature) external view returns (bool);

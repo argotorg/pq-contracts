@@ -858,7 +858,7 @@ function parseVerifiedInput<s>(
 function verifyHypertreeCalldata<s>(p: Proxy<s>, keyPtr: word, msgPtr: word, sigPtr: word) returns (bool)
 where s: SchemeParams, s: TweakHash
 {
-    let valid: comptime<word> = validateSchemeParams(p);
+    let valid: word = validateSchemeParams(p);
     let pk: PublicKey = TweakHash.parsePublicKey(p, keyPtr);
     let scratch: Scratch = allocateScratch(p, pk.seed);
     let sig: SphincsSignature = parseSphincsSignature(@InCalldata, p, sigPtr);
@@ -883,7 +883,7 @@ function verifySignature<s>(
     message: memory<bytes>,
     signature: memory<bytes>
 ) returns (bool) where s: SchemeParams, s: TweakHash {
-    let valid: comptime<word> = validateSchemeParams(p);
+    let valid: word = validateSchemeParams(p);
     match (parseVerifiedInput(p, key, message, signature)) {
         case .Nothing {
             return false;
