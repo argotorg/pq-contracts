@@ -23,6 +23,11 @@ verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifier
 forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
 ```
 
+Pass `--optimize-runs RUNS` immediately after the output directory to set the
+expected execution count for all selected Sonatina builds. The compiler accepts
+a count or `max`. This option takes precedence over `SPHINCS_OPTIMIZE_RUNS` and
+leaves the Yul build at 1,000,000 runs.
+
 To favor execution gas over deployment size, rebuild both Core Solidity protocol verifiers with a Sonatina compiler that supports `--optimize-runs`.
 
 ```sh
