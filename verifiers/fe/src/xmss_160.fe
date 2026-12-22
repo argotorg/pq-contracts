@@ -227,7 +227,10 @@ pub(ingot) fn verify_canonical_rolled(
     let e: u32 = (cd.word_at(SIG_START) >> 224).downcast_truncate()
 
     // Phase 1: H_msg = keccak256(R(20) || P(20) || root(20) || FRAME(20) || M(40) || BE32(e)).
-    var work = Scratch<124>::new()
+    // Scratch<240> holds H_msg (124 B) in Phase 1, then three pre-seeded 62 B chain
+    // buffers at stride 80 (0 = step 2, 80 = step 1, 160 = step 0) in Phase 2,
+    // and the 82 B Merkle node buffer at 0 in Phase 3.
+    var work = Scratch<240>::new()
     work.write_word(offset: 0, value: cd.word_at(SIG_START + 4))
     work.write_word(offset: 20, value: seed)
     work.write_word(offset: 40, value: root)
@@ -241,11 +244,15 @@ pub(ingot) fn verify_canonical_rolled(
         return false
     }
 
-    // Phase 2: rolled WOTS+C loop with straight-line 3-step fallthrough.
+    // Phase 2: rolled WOTS+C loop with three pre-seeded step buffers (no per-hash step mstore8).
     let ots_base = adrs_base(typ: ADRS_CHAIN, keypair: e)
     var leaf_buf = Scratch<1642>::new()
     work.write_word(offset: 0, value: seed)
-    work.write_word(offset: 20, value: ots_base)
+    work.write_word(offset: 20, value: ots_base | (2 << 80))
+    work.write_word(offset: 80, value: seed)
+    work.write_word(offset: 100, value: ots_base | (1 << 80))
+    work.write_word(offset: 160, value: seed)
+    work.write_word(offset: 180, value: ots_base)
     leaf_buf.write_word(offset: 0, value: seed)
     leaf_buf.write_word(offset: 20, value: adrs_base(typ: ADRS_WOTS_PK, keypair: e))
 
@@ -259,18 +266,18 @@ pub(ingot) fn verify_canonical_rolled(
         var val = cd.word_at(cd_ptr)
         cd_ptr += 20
         if digit < 3 {
-            work.write_byte(offset: 37, value: chain.downcast_truncate())
+            let c: u8 = chain.downcast_truncate()
             if digit == 0 {
-                work.write_byte(offset: 41, value: 0)
-                work.write_word(offset: 42, value: val)
-                val = work.keccak(len: 62)
+                work.write_byte(offset: 197, value: c)
+                work.write_word(offset: 202, value: val)
+                val = work.keccak_at(offset: 160, len: 62)
             }
             if digit <= 1 {
-                work.write_byte(offset: 41, value: 1)
-                work.write_word(offset: 42, value: val)
-                val = work.keccak(len: 62)
+                work.write_byte(offset: 117, value: c)
+                work.write_word(offset: 122, value: val)
+                val = work.keccak_at(offset: 80, len: 62)
             }
-            work.write_byte(offset: 41, value: 2)
+            work.write_byte(offset: 37, value: c)
             work.write_word(offset: 42, value: val)
             val = work.keccak(len: 62)
         }

@@ -224,6 +224,11 @@ impl<const CAP: usize> Scratch<CAP> {
     }
 
     #[inline(always)]
+    pub(ingot) fn keccak_at(self, offset: usize, len: usize) -> u256 {
+        keccak256(unsafe { MemSpan::from_raw_parts(ptr: ptr::offset_bytes(self.buf.ptr(), offset), len) })
+    }
+
+    #[inline(always)]
     pub(ingot) fn digest<const N: usize>(self, len: usize) -> Digest<N> {
         Digest<N>::from_raw(raw: self.keccak(len))
     }
