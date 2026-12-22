@@ -2,18 +2,19 @@
 //! EIP-8141 leanSPHINCS parameter set (18-byte nodes, 5,646-byte signatures, ethereum/lean-sphincs@e03316d).
 
 use core::MemSpan
-use ingot::lean_sphincs::{self, SphincsParams}
-use ingot::primitives::{ByteCursor, ByteSlice, Digest, LeafBuf, Scratch, WorkBuf, WotsParams, WotsSpec}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
+use ingot::meta_gen::pack_domain_frame
+use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
-// 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
-// Split at 30 + 10 bytes because Fe `String<N>` holds at most 32 bytes.
-const CONTEXT_HEAD: String<30> = "leanSPHINCS:n18:h5.5.18:k16a10"
-const CONTEXT_TAIL: String<10> = "w16v36T340"
-const CONTEXT_LEN: usize = 30 + 10
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-const FRAME_FIRST: u256 = ((CONTEXT_LEN as u256) << 240) | (CONTEXT_HEAD as u256)
-const FRAME_LAST: u256 = (CONTEXT_TAIL as u256) << 176
+// 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340" (42 bytes).
+const CONTEXT: [u8; 40] = [
+    b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':', b'n', b'1', b'8', b':',
+    b'h', b'5', b'.', b'5', b'.', b'1', b'8', b':', b'k', b'1', b'6', b'a', b'1', b'0', b'w', b'1',
+    b'6', b'v', b'3', b'6', b'T', b'3', b'4', b'0',
+]
+const FRAME_LEN: usize = 2 + 40
+const FRAME_WORDS: [u256; 2] = pack_domain_frame<40, 2>(CONTEXT)
 
 pub(ingot) struct Parameters {}
 
@@ -25,6 +26,7 @@ impl Parameters {
 impl SphincsParams for Parameters {
     // Newer specification §§A.1-A.3 and Scheme/Spec.lean.
     type Wots = WotsSpec<18, 4, 340, false>
+    const VALIDATED: bool = ingot::meta_gen::sphincs_v2_valid::VALIDATED
     const MESSAGE_LEN: usize = 36
     const ADDRESS_LEN: usize = 22
     const FORS_TREES: usize = 16
@@ -36,94 +38,27 @@ impl SphincsParams for Parameters {
     const EXPECTED_PERMUTATIONS: usize = 829
 
     #[inline(always)]
-    fn address_base(layer: u32, tree: u64, tag: u32, keypair: u32) -> u256 {
-        ((layer as u256) << 248)
-            | ((tree as u256) << 184)
-            | ((tag as u256) << 176)
-            | ((keypair as u256) << 144)
-    }
-
-    #[inline(always)]
     fn hash_msg<M: ByteSlice>(
         randomizer: Digest<18>,
         seed: Digest<18>,
         root: Digest<18>,
         message: M,
-    ) -> (u256, u256)
+    ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
-        work.write_word(offset: 0, value: randomizer.raw)
-        work.write_word(offset: 18, value: seed.raw)
-        work.write_word(offset: 36, value: root.raw)
-        work.write_word(offset: 54, value: FRAME_FIRST)
-        work.write_word(offset: 86, value: FRAME_LAST)
-        work.write_word(offset: 96, value: message.read_word_prefix(offset: 0))
-        work.write_word(offset: 128, value: message.read_word_prefix(offset: 32))
-        (work.keccak(len: Self::H_MSG_INPUT_LEN), 0)
+        var input = Preimage::new()
+        input.push_digest(randomizer)
+        input.push_digest(seed)
+        input.push_digest(root)
+        input.push_domain_frame<40, 2>(FRAME_WORDS)
+        input.push_message(message, len: Self::MESSAGE_LEN)
+        MessageDigest<Self> { first: input.hash(), second: 0 }
     }
 }
 
 pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
-
-#[inline(always)]
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
-    public_key: K,
-    message: M,
-    signature: S,
-) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S, 7>(public_key, message, signature)
-}
-
-#[inline(always)]
-pub(ingot) fn verify_slices_const<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
-    public_key: K,
-    message: M,
-    signature: S,
-) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S, 9>(public_key, message, signature)
-}
-
-#[inline(always)]
-pub(ingot) fn verify_slices_with_canonical<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
-    public_key: K,
-    message: M,
-    is_canonical: bool,
-    canonical_signature: S,
-    dynamic_signature: S,
-) -> bool {
-    var work = Scratch<{ <Parameters as SphincsParams>::WORK_CAPACITY }>::new()
-    var compression = Scratch<{ <Parameters as SphincsParams>::COMPRESSION_CAPACITY }>::new()
-    with (WorkBuf = mut work, LeafBuf = mut compression) {
-        if is_canonical {
-            lean_sphincs::verify_with_bufs<Parameters, K, M, S, 9>(
-                public_key,
-                message,
-                signature: canonical_signature,
-            )
-        } else {
-            lean_sphincs::verify_with_compact_bufs<Parameters, K, M, S>(
-                public_key,
-                message,
-                signature: dynamic_signature,
-            )
-        }
-    }
-}
-
-#[inline(never)]
-pub(ingot) fn verify_slices_compact<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
-    public_key: K,
-    message: M,
-    signature: S,
-) -> bool {
-    var work = Scratch<{ <Parameters as SphincsParams>::WORK_CAPACITY }>::new()
-    var compression = Scratch<{ <Parameters as SphincsParams>::COMPRESSION_CAPACITY }>::new()
-    with (WorkBuf = mut work, LeafBuf = mut compression) {
-        lean_sphincs::verify_with_compact_bufs<Parameters, K, M, S>(public_key, message, signature)
-    }
-}
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
     lean_sphincs::verify<Parameters>(public_key, message, signature)

@@ -1,178 +1,42 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Solidity ABI entry points for the four raw-byte verifiers.
+//! Solidity ABI entry points for the hash signature verifiers.
 
-use core::Copy
-use core::abi::{Abi, AbiDecoder, AbiFrame, AbiSize, ByteInput, ByteSource, Decode, Encode}
-use std::abi::{Bytes32, SolCompat}
-use std::evm::CallData
-use ingot::{lean_xmss, primitives::{ByteCursor, ByteSlice}, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
+use core::abi::{Abi, AbiSize}
+use std::abi::{Bytes, Bytes32, CalldataBytesView, Sol}
+use ingot::inputs::{CalldataBytes, SplitWords}
+use ingot::lean_sphincs::{self, Balanced, Compact, Fast, Layout, SphincsParams, SphincsProfile}
+use ingot::primitives::{ByteSlice, WotsParams}
+use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
-/// Zero-copy Solidity ABI `bytes` view over EVM calldata.
-/// Validates ABI length and bounds during decoding without copying the payload
-/// into linear memory.
-pub struct CalldataBytes {
-    start: u256,
-    len: usize,
+// The decoder validated the payload. Retain its calldata range for the
+// same word reads and bulk copies used by the raw protocol verifier.
+fn calldata(_ bytes: CalldataBytesView) -> CalldataBytes {
+    CalldataBytes { start: bytes.start(), len: bytes.len() }
 }
 
-impl Copy for CalldataBytes {}
-
-impl SolCompat for CalldataBytes {
-    type S = String<5>
-    const SOL_TYPE: Self::S = "bytes"
-}
-
-impl AbiSize for CalldataBytes {
-    const HEAD_SIZE: u256 = 32
-    const IS_DYNAMIC: bool = true
-}
-
-impl<A: Abi> Decode<A> for CalldataBytes {
-    #[arithmetic(unchecked)]
-    fn decode_payload<D: AbiDecoder<A>, I: ByteInput>(_ d: mut D, _ input: I) -> Self {
-        let pos = d.pos()
-        let input_len = input.len()
-        if pos > input_len || input_len - pos < 32 {
-            A::decode_error()
-        }
-        let len = input.word_at(pos)
-        let data_start = pos + 32
-        if len > input_len - data_start {
-            A::decode_error()
-        }
-        Self { start: data_start, len: len.downcast_unchecked() }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn decode_from_prechecked_head<I: ByteInput>(_ input: I, _ pos: u256, _ input_len: u256) -> Self {
-        let len = input.word_at(pos)
-        let data_start = pos + 32
-        if len > input_len - data_start {
-            A::decode_error()
-        }
-        Self { start: data_start, len: len.downcast_unchecked() }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn decode_from_bounded<I: ByteInput>(_ input: I, _ pos: u256, _ input_len: u256) -> Self {
-        if pos > input_len || input_len - pos < 32 {
-            A::decode_error()
-        }
-        let len = input.word_at(pos)
-        let data_start = pos + 32
-        if len > input_len - data_start {
-            A::decode_error()
-        }
-        Self { start: data_start, len: len.downcast_unchecked() }
-    }
-}
-
-impl<A: Abi> Encode<A> for CalldataBytes {
-    fn encode(self, _ out: AbiFrame) {
-        core::panic()
-    }
-}
-
-impl ByteSlice for CalldataBytes {
-    #[inline(always)]
-    fn len(self) -> usize {
-        self.len
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        CallData::new().word_at(self.start + offset as u256)
-    }
-}
-
-impl ByteCursor for CalldataBytes {
-    #[inline(always)]
-    fn len(self) -> usize {
-        self.len
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self) -> u256 {
-        CallData::new().word_at(self.start)
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn copy_to_memory(self, dest: *u8, len: usize) {
-        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.start, len: len as u256) }
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn advance(self, delta: usize) -> Self {
-        Self { start: self.start + delta as u256, len: self.len }
-    }
-}
-
-/// Zero-allocation 32-byte word source for fixed-width ABI wrappers.
-struct WordBytes {
-    word: u256,
-}
-
-impl Copy for WordBytes {}
-
-impl ByteSlice for WordBytes {
-    #[inline(always)]
+impl ByteSlice for Bytes32 {
     fn len(self) -> usize {
         32
     }
 
     #[arithmetic(unchecked)]
-    #[inline(always)]
     fn read_word_prefix(self, offset: usize) -> u256 {
-        self.word << ((offset * 8) as u256)
-    }
-}
-
-/// Zero-allocation two-part fixed-width byte source (`SPLIT` bytes in `first`,
-/// remaining `TOTAL - SPLIT` bytes in `second`, both left-aligned in `u256`).
-struct SplitWords<const SPLIT: usize, const TOTAL: usize> {
-    first: u256,
-    second: u256,
-}
-
-impl<const SPLIT: usize, const TOTAL: usize> Copy for SplitWords<SPLIT, TOTAL> {}
-
-impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOTAL> {
-    #[inline(always)]
-    fn len(self) -> usize {
-        TOTAL
-    }
-
-    #[arithmetic(unchecked)]
-    #[inline(always)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        if offset == 0 {
-            self.first
-        } else if offset == SPLIT {
-            self.second
-        } else {
-            core::panic()
-        }
+        self.val << ((offset * 8) as u256)
     }
 }
 
 pub msg Verify32 {
     #[selector = sol("verify(bytes32,bytes32,bytes)")]
-    Verify { key: Bytes32, message: Bytes32, signature: CalldataBytes } -> bool,
+    Verify { key: Bytes32, message: Bytes32, signature: Bytes } -> bool,
 }
 
 pub contract LeanXmssVerifier {
     recv Verify32 {
-        Verify { key, message, signature } -> bool {
+        Verify { key, message, ref signature } -> bool {
             lean_xmss::verify_slices(
-                public_key: WordBytes { word: key.val },
-                message: WordBytes { word: message.val },
-                signature,
+                public_key: key,
+                message,
+                signature: calldata(signature),
             )
         }
     }
@@ -180,11 +44,11 @@ pub contract LeanXmssVerifier {
 
 pub contract LeanSphincsV1Verifier {
     recv Verify32 {
-        Verify { key, message, signature } -> bool {
+        Verify { key, message, ref signature } -> bool {
             sphincs_v1::verify_slices(
-                public_key: WordBytes { word: key.val },
-                message: WordBytes { word: message.val },
-                signature,
+                public_key: key,
+                message,
+                signature: calldata(signature),
             )
         }
     }
@@ -197,24 +61,30 @@ pub msg VerifySplitWords {
         root: Bytes32,
         message: Bytes32,
         tail: Bytes32,
-        signature: CalldataBytes,
+        signature: Bytes,
     } -> bool,
 }
 
-const NODE_LEN: usize = sphincs_v2::PUBLIC_KEY_LEN / 2
-const NODE_BITS: u256 = (NODE_LEN * 8) as u256
-const TAIL_BITS: u256 = ((sphincs_v2::MESSAGE_LEN - 32) * 8) as u256
+const NODE_LEN: usize = xmss_144::PUBLIC_KEY_LEN / 2
 
-const SPHINCS_160_NODE_LEN: usize = sphincs_160::PUBLIC_KEY_LEN / 2
-const SPHINCS_160_NODE_BITS: u256 = (SPHINCS_160_NODE_LEN * 8) as u256
-const SPHINCS_160_TAIL_BITS: u256 = ((sphincs_160::MESSAGE_LEN - 32) * 8) as u256
+// Both key words and the final message word are left-aligned.
+#[inline(always)]
+fn valid_padding<const N: usize, const MESSAGE_LEN: usize>(
+    first: Bytes32,
+    second: Bytes32,
+    tail: Bytes32,
+) -> bool {
+    let node_bits = (N * 8) as u256
+    let tail_bits = ((MESSAGE_LEN - 32) * 8) as u256
+    (((first.val | second.val) << node_bits) | (tail.val << tail_bits)) == 0
+}
 
 pub contract LeanXmss144Verifier {
     recv VerifySplitWords {
-        Verify { seed, root, message, tail, signature } -> bool {
+        Verify { seed, root, message, tail, ref signature } -> bool {
             // The fixed 36-byte ABI passes key[0..18] (root), key[18..36] (P),
             // message[0..32], and message[32..36] in zero-padded 32-byte words.
-            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
+            if !valid_padding<NODE_LEN, { xmss_144::MESSAGE_LEN }>(first: seed, second: root, tail) {
                 return false
             }
             xmss_144::verify_slices(
@@ -226,69 +96,64 @@ pub contract LeanXmss144Verifier {
                     first: message.val,
                     second: tail.val,
                 },
-                signature,
+                signature: calldata(signature),
             )
         }
     }
 }
 
-const CANONICAL_SPLIT_WORDS_SIG_START: u256 = 0xc4
+// Only the signature start selects the unrolled path. The key and message
+// may be anywhere, even if the signature is at its usual offset. Both paths
+// use the decoded lengths and share the same scratch allocation.
+#[inline(always)]
+fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
+    public_key: K,
+    message: M,
+    signature: CalldataBytes,
+    expected_start: u256,
+) -> bool
+    where S::VALIDATED
+{
+    let layout = Layout::Calldata { variable_start: signature.start != expected_start }
+    lean_sphincs::verify_slices<S>(public_key, message, signature, layout)
+}
+
+// Selector, argument head, then the signature length word.
+const SPLIT_SIGNATURE_START: u256 = Sol::SELECTOR_SIZE + VerifySplitWords::Verify::HEAD_SIZE + 32
+
+#[inline(always)]
+fn verify_split<S: SphincsParams>(
+    seed: Bytes32,
+    root: Bytes32,
+    message: Bytes32,
+    tail: Bytes32,
+    signature: CalldataBytes,
+) -> bool
+    where S::VALIDATED
+{
+    if !valid_padding<S::Wots::N, S::MESSAGE_LEN>(first: seed, second: root, tail) {
+        return false
+    }
+    verify_sphincs<S>(
+        public_key: SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN> { first: seed.val, second: root.val },
+        message: SplitWords<32, S::MESSAGE_LEN> { first: message.val, second: tail.val },
+        signature,
+        expected_start: SPLIT_SIGNATURE_START,
+    )
+}
 
 pub contract LeanSphincsV2Verifier {
     recv VerifySplitWords {
-        Verify { seed, root, message, tail, signature } -> bool {
-            // The reference ABI uses zero-padded words for these three fields.
-            if (((seed.val | root.val) << NODE_BITS) | (tail.val << TAIL_BITS)) != 0 {
-                return false
-            }
-            let pk = SplitWords<NODE_LEN, { sphincs_v2::PUBLIC_KEY_LEN }> {
-                first: seed.val,
-                second: root.val,
-            }
-            let msg_words = SplitWords<32, { sphincs_v2::MESSAGE_LEN }> {
-                first: message.val,
-                second: tail.val,
-            }
-            sphincs_v2::verify_slices_with_canonical(
-                public_key: pk,
-                message: msg_words,
-                is_canonical: signature.start == CANONICAL_SPLIT_WORDS_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_SPLIT_WORDS_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
-            )
+        Verify { seed, root, message, tail, ref signature } -> bool {
+            verify_split<sphincs_v2::Parameters>(seed, root, message, tail, signature: calldata(signature))
         }
     }
 }
 
 pub contract LeanSphincs160Verifier {
     recv VerifySplitWords {
-        Verify { seed, root, message, tail, signature } -> bool {
-            // The sphincs-160 reference ABI passes P (20 B), root (20 B), message[0..32],
-            // and message[32..40] in zero-padded 32-byte words.
-            if (((seed.val | root.val) << SPHINCS_160_NODE_BITS) | (tail.val << SPHINCS_160_TAIL_BITS)) != 0 {
-                return false
-            }
-            let pk = SplitWords<SPHINCS_160_NODE_LEN, { sphincs_160::PUBLIC_KEY_LEN }> {
-                first: seed.val,
-                second: root.val,
-            }
-            let msg_words = SplitWords<32, { sphincs_160::MESSAGE_LEN }> {
-                first: message.val,
-                second: tail.val,
-            }
-            sphincs_160::verify_slices_with_canonical(
-                public_key: pk,
-                message: msg_words,
-                is_canonical: signature.start == CANONICAL_SPLIT_WORDS_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_SPLIT_WORDS_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
-            )
+        Verify { seed, root, message, tail, ref signature } -> bool {
+            verify_split<sphincs_160::Parameters>(seed, root, message, tail, signature: calldata(signature))
         }
     }
 }
@@ -296,47 +161,59 @@ pub contract LeanSphincs160Verifier {
 // Match the variable-length ABI of the Solidity verifier comparison.
 pub msg VerifyBytes {
     #[selector = sol("verify(bytes,bytes,bytes)")]
-    Verify { key: CalldataBytes, message: CalldataBytes, signature: CalldataBytes } -> bool,
+    Verify { key: Bytes, message: Bytes, signature: Bytes } -> bool,
 }
+
+pub(ingot) const BYTES_HEAD_END: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify::HEAD_SIZE
 
 pub contract LeanXmssBytesVerifier {
     recv VerifyBytes {
-        Verify { key, message, signature } -> bool {
-            lean_xmss::verify_slices(public_key: key, message, signature)
+        Verify { ref key, ref message, ref signature } -> bool {
+            lean_xmss::verify_slices(
+                public_key: calldata(key),
+                message: calldata(message),
+                signature: calldata(signature),
+            )
         }
     }
 }
 
 pub contract LeanXmss144BytesVerifier {
     recv VerifyBytes {
-        Verify { key, message, signature } -> bool {
-            xmss_144::verify_slices(public_key: key, message, signature)
+        Verify { ref key, ref message, ref signature } -> bool {
+            xmss_144::verify_slices(
+                public_key: calldata(key),
+                message: calldata(message),
+                signature: calldata(signature),
+            )
         }
     }
 }
 
 pub contract LeanSphincsV1BytesVerifier {
     recv VerifyBytes {
-        Verify { key, message, signature } -> bool {
-            sphincs_v1::verify_slices(public_key: key, message, signature)
+        Verify { ref key, ref message, ref signature } -> bool {
+            sphincs_v1::verify_slices(
+                public_key: calldata(key),
+                message: calldata(message),
+                signature: calldata(signature),
+            )
         }
     }
 }
 
-const CANONICAL_VERIFY_BYTES_SIG_START: u256 = 0x144
+// The 144-bit fast path follows two 36-byte tails, each encoded as a
+// length word followed by two padded words.
+const BYTES_SIGNATURE_START: u256 = BYTES_HEAD_END + 2 * (32 + 64) + 32
 
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
-        Verify { key, message, signature } -> bool {
-            sphincs_v2::verify_slices_with_canonical(
-                public_key: key,
-                message,
-                is_canonical: signature.start == CANONICAL_VERIFY_BYTES_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_VERIFY_BYTES_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
+        Verify { ref key, ref message, ref signature } -> bool {
+            verify_sphincs<sphincs_v2::Parameters>(
+                public_key: calldata(key),
+                message: calldata(message),
+                signature: calldata(signature),
+                expected_start: BYTES_SIGNATURE_START,
             )
         }
     }
@@ -344,17 +221,63 @@ pub contract LeanSphincsV2BytesVerifier {
 
 pub contract LeanSphincs160BytesVerifier {
     recv VerifyBytes {
-        Verify { key, message, signature } -> bool {
-            sphincs_160::verify_slices_with_canonical(
-                public_key: key,
-                message,
-                is_canonical: signature.start == CANONICAL_VERIFY_BYTES_SIG_START,
-                canonical_signature: CalldataBytes {
-                    start: CANONICAL_VERIFY_BYTES_SIG_START,
-                    len: signature.len,
-                },
-                dynamic_signature: signature,
-            )
+        Verify { ref key, ref message, ref signature } -> bool {
+            sphincs_160::verify_canonical<false, Fast>(key, message, signature)
+        }
+    }
+}
+
+pub contract LeanSphincs160Standalone {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            sphincs_160::verify_canonical<true, Fast>(key, message, signature)
+        }
+    }
+}
+
+#[inline(always)]
+fn verify_profile_bytes<S: SphincsParams, P: SphincsProfile>(
+    key: CalldataBytesView,
+    message: CalldataBytesView,
+    signature: CalldataBytesView,
+) -> bool
+    where S::VALIDATED
+{
+    lean_sphincs::verify_profile<S, P>(
+        public_key: calldata(key),
+        message: calldata(message),
+        signature: calldata(signature),
+    )
+}
+
+pub contract LeanSphincsV2BalancedBytesVerifier {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            verify_profile_bytes<sphincs_v2::Parameters, Balanced>(key, message, signature)
+        }
+    }
+}
+
+pub contract LeanSphincsV2CompactBytesVerifier {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            verify_profile_bytes<sphincs_v2::Parameters, Compact>(key, message, signature)
+        }
+    }
+}
+
+pub contract LeanSphincs160BalancedBytesVerifier {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            sphincs_160::verify_canonical<false, Balanced>(key, message, signature)
+        }
+    }
+}
+
+pub contract LeanSphincs160CompactBytesVerifier {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            sphincs_160::verify_canonical<false, Compact>(key, message, signature)
         }
     }
 }

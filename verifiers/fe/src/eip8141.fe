@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! EIP-8141 input is key hash || 32-byte message || public key || signature.
+//! The signed message is right-padded with zeros to the scheme's message length.
+
+use core::MemSpan
+use core::abi::ByteSource
+use std::evm::{CallData, revert_empty}
+use std::evm::crypto::keccak256
+use ingot::inputs::{CalldataBytes, SplitWords}
+use ingot::lean_sphincs::{self, SphincsParams}
+use ingot::primitives::{ByteCursor, ByteSlice, Scratch, SignatureInput}
+
+pub const PROTOCOL_KEY_LEN: usize = 32
+pub const PROTOCOL_MSG_LEN: usize = 32
+pub const PROTOCOL_PK_OFFSET: usize = PROTOCOL_KEY_LEN + PROTOCOL_MSG_LEN
+
+pub(ingot) fn verify_input<S: SphincsParams>(_ input: MemSpan) -> bool
+    where S::VALIDATED
+{
+    let sig_offset = PROTOCOL_PK_OFFSET + S::PUBLIC_KEY_LEN
+    if input.len() != sig_offset + S::SIGNATURE_LEN {
+        return false
+    }
+    let pk = input.slice(offset: PROTOCOL_PK_OFFSET, len: S::PUBLIC_KEY_LEN)
+    if keccak256(pk) != input.read_word_prefix(offset: 0) {
+        return false
+    }
+    let word = input.read_word_prefix(offset: PROTOCOL_KEY_LEN)
+    lean_sphincs::verify_compact<S>(
+        public_key: pk,
+        message: SplitWords<32, S::MESSAGE_LEN> { first: word, second: 0 },
+        signature: input.tail(sig_offset),
+    )
+}
+
+/// Success returns no data. Every invalid input reverts.
+#[inline(always)]
+pub(ingot) fn verify_calldata<S: SphincsParams>()
+    where S::VALIDATED
+{
+    let cd = CallData::new()
+    let sig_offset = PROTOCOL_PK_OFFSET + S::PUBLIC_KEY_LEN
+    if cd.len() != (sig_offset + S::SIGNATURE_LEN) as u256 {
+        revert_empty()
+    }
+
+    let public_key = CalldataBytes { start: PROTOCOL_PK_OFFSET as u256, len: S::PUBLIC_KEY_LEN }
+    var pk = Scratch<S::PUBLIC_KEY_LEN>::new()
+    var key = public_key.cursor()
+    key.copy_next(dest: pk.ptr_at(offset: 0), len: S::PUBLIC_KEY_LEN)
+    if pk.keccak(len: S::PUBLIC_KEY_LEN) != cd.word_at(0) {
+        revert_empty()
+    }
+
+    let ok = lean_sphincs::verify_unrolled<S>(
+        public_key,
+        message: SplitWords<32, S::MESSAGE_LEN> { first: cd.word_at(PROTOCOL_KEY_LEN as u256), second: 0 },
+        signature: CalldataBytes { start: sig_offset as u256, len: S::SIGNATURE_LEN },
+    )
+    if !ok {
+        revert_empty()
+    }
+}

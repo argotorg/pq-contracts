@@ -2,8 +2,8 @@
 //! Pre-2026-12-11 leanSPHINCS parameter set (16-byte nodes, 7,740-byte signatures).
 
 use core::MemSpan
-use ingot::lean_sphincs::{self, SphincsParams}
-use ingot::primitives::{ByteCursor, ByteSlice, Digest, WorkBuf, WotsParams, WotsSpec}
+use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
+use ingot::primitives::{ByteSlice, Digest, Preimage, SignatureInput, WorkBuf, WotsParams, WotsSpec}
 
 pub(ingot) struct Parameters {}
 
@@ -15,6 +15,7 @@ impl Parameters {
 impl SphincsParams for Parameters {
     // Primary specification §§I.1-I.3 and LeanSphincs.lean.
     type Wots = WotsSpec<16, 2, 128, false>
+    const VALIDATED: bool = ingot::meta_gen::sphincs_v1_valid::VALIDATED
     const MESSAGE_LEN: usize = 32
     const ADDRESS_LEN: usize = 32
     const FORS_TREES: usize = 24
@@ -39,17 +40,20 @@ impl SphincsParams for Parameters {
         seed: Digest<16>,
         root: Digest<16>,
         message: M,
-    ) -> (u256, u256)
+    ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
-        work.write_word(offset: 0, value: randomizer.raw)
-        work.write_word(offset: 16, value: seed.raw)
-        work.write_word(offset: 32, value: root.raw)
-        work.write_word(offset: 48, value: message.read_word_prefix(offset: 0))
-        work.write_word(offset: 80, value: 0)
-        let first = work.keccak(len: Self::H_MSG_INPUT_LEN)
-        work.write_word(offset: 80, value: 1 << 224)
-        (first, work.keccak(len: Self::H_MSG_INPUT_LEN))
+        var input = Preimage::new()
+        input.push_digest(randomizer)
+        input.push_digest(seed)
+        input.push_digest(root)
+        input.push_message(message, len: Self::MESSAGE_LEN)
+        // Both blocks reuse the same prefix, replacing only the BE_32 counter.
+        var second = input
+        input.push_word(0, len: Self::COUNTER_LEN)
+        let first = input.hash()
+        second.push_word(1 << 224, len: Self::COUNTER_LEN)
+        MessageDigest<Self> { first, second: second.hash() }
     }
 }
 
@@ -57,12 +61,12 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: ByteCursor>(
+pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
     public_key: K,
     message: M,
     signature: S,
 ) -> bool {
-    lean_sphincs::verify_with<Parameters, K, M, S, 8>(public_key, message, signature)
+    lean_sphincs::verify_unrolled<Parameters>(public_key, message, signature)
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {

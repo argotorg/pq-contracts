@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Shared input adapters for the Solidity ABI and raw EIP-8141 entry points.
+
+use core::Copy
+use core::abi::ByteSource
+use core::codec::ByteSeq
+use core::num::IntDowncast
+use std::evm::CallData
+use ingot::primitives::{ByteCursor, ByteSlice, LeafBuf, SignatureInput, WorkBuf}
+
+/// A range in calldata. Construct only after checking its extent.
+pub(ingot) struct CalldataBytes {
+    pub(ingot) start: u256,
+    pub(ingot) len: usize,
+}
+
+impl Copy for CalldataBytes {}
+
+impl ByteSlice for CalldataBytes {
+    fn len(self) -> usize {
+        self.len
+    }
+
+    #[arithmetic(unchecked)]
+    fn read_word_prefix(self, offset: usize) -> u256 {
+        CallData::new().word_at(self.start + offset as u256)
+    }
+
+    #[inline(always)]
+    fn push_into_work(self, offset: usize, len: usize)
+        uses (work: mut WorkBuf)
+    {
+        if len > 32 {
+            unsafe {
+                CallData::new().copy_to_memory_unchecked(
+                    dest: work.ptr_at(offset),
+                    src_offset: self.start,
+                    len: len as u256,
+                )
+            }
+        } else {
+            work.write_word(offset, value: self.read_word_prefix(offset: 0))
+        }
+    }
+}
+
+impl ByteSeq for CalldataBytes {
+    fn byte_len(self) -> usize {
+        self.len
+    }
+
+    #[arithmetic(unchecked)]
+    fn byte_at(self, _ index: usize) -> u8 {
+        if index >= self.len {
+            core::panic()
+        }
+        (CallData::new().word_at(self.start + index as u256) >> 248).downcast_truncate()
+    }
+}
+
+/// Only the current offset needs to stay live after length validation.
+pub(ingot) struct CalldataCursor {
+    offset: u256,
+}
+
+impl Copy for CalldataCursor {}
+
+impl SignatureInput for CalldataBytes {
+    type Cursor = CalldataCursor
+
+    fn cursor(self) -> CalldataCursor {
+        CalldataCursor { offset: self.start }
+    }
+}
+
+impl ByteCursor for CalldataCursor {
+    #[arithmetic(unchecked)]
+    fn advance(mut self, len: usize) {
+        self.offset += len as u256
+    }
+
+    fn peek_word(self) -> u256 {
+        CallData::new().word_at(self.offset)
+    }
+
+    // Stage exactly the WOTS chain bytes; trailing slack bytes in the final
+    // word load do not enter WOTS_PK.
+    #[arithmetic(unchecked)]
+    #[inline(always)]
+    fn stage_words(self, offset: usize, len: usize, slack: usize)
+        uses (compression: mut LeafBuf)
+    {
+        let dest = compression.ptr_at(offset)
+        unsafe {
+            CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: len as u256)
+        }
+    }
+
+    #[inline(always)]
+    fn copy_next(mut self, dest: *u8, len: usize) {
+        unsafe { CallData::new().copy_to_memory_unchecked(dest, src_offset: self.offset, len: len as u256) }
+        self.advance(len)
+    }
+}
+
+/// Zero-allocation two-part fixed-width byte source (`SPLIT` bytes in `first`,
+/// remaining `TOTAL - SPLIT` bytes in `second`, both left-aligned in `u256`).
+pub(ingot) struct SplitWords<const SPLIT: usize, const TOTAL: usize> {
+    pub(ingot) first: u256,
+    pub(ingot) second: u256,
+}
+
+impl<const SPLIT: usize, const TOTAL: usize> Copy for SplitWords<SPLIT, TOTAL> {}
+
+impl<const SPLIT: usize, const TOTAL: usize> ByteSlice for SplitWords<SPLIT, TOTAL> {
+    fn len(self) -> usize {
+        TOTAL
+    }
+
+    #[arithmetic(unchecked)]
+    fn read_word_prefix(self, offset: usize) -> u256 {
+        if offset == 0 {
+            self.first
+        } else if offset == SPLIT {
+            self.second
+        } else {
+            core::panic()
+        }
+    }
+}

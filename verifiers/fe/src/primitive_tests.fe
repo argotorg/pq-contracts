@@ -5,13 +5,15 @@ use ingot::primitives::{
     ChainStep,
     Digest,
     LeafBuf,
-    MemCursor,
+    MerklePath,
     NodeStep,
+    Preimage,
     Scratch,
+    SignatureInput,
     WorkBuf,
     WotsSpec,
     merkle_fold,
-    merkle_fold_bounded_const,
+    merkle_fold_unrolled,
     permutations,
     wots_complete,
     wots_complete_compact,
@@ -104,44 +106,106 @@ impl ingot::primitives::WotsParams for MiniWots4Le {
     const CHAIN_STEPS: usize = 38
 }
 
-fn compare_merkle_folds<const HEIGHT: usize>(index: u64) {
-    var input = MemBuffer::new(32)
+fn check_local<const HEIGHT: usize>(leaf: u64) {
+    let path = MerklePath::local(leaf, height: HEIGHT)
+    core::assert(!path.is_fors() && path.leaf_index() == leaf)
+    compare_merkle_folds<HEIGHT>(path)
+}
+
+fn check_fors<const HEIGHT: usize>(opening: usize, leaf: u64, index: u64) {
+    let path = MerklePath::fors(opening, leaf, height: HEIGHT)
+    core::assert(path.is_fors() && path.leaf_index() == index)
+    compare_merkle_folds<HEIGHT>(path)
+}
+
+fn compare_merkle_folds<const HEIGHT: usize>(_ path: MerklePath) {
+    var input = MemBuffer::new(64)
     input.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    input.write_word(offset: 32, value: VALUE.raw | (SEED.raw >> 128))
     var work = Scratch<80>::new()
     work.write_digest(offset: 0, value: SEED)
-    var rolled = MemCursor::from_span(span: input.span())
-    var bounded = rolled
+    var rolled = input.span().cursor()
+    var unrolled = rolled
+    var paired = rolled
     let domain = TestDomain {}
     let expected = with (WorkBuf = mut work) {
-        merkle_fold<16, TestDomain, MemCursor>(
-            domain,
-            leaf: VALUE,
-            leaf_index: index,
-            height: HEIGHT,
-            signature: mut rolled,
-        )
+        merkle_fold<false>(domain, leaf: VALUE, path, signature: mut rolled)
     }
+    let grouped = with (WorkBuf = mut work) {
+        merkle_fold<true>(domain, leaf: VALUE, path, signature: mut paired)
+    }
+    core::assert(grouped.to_word() == expected.to_word())
+    core::assert(paired.remaining() == rolled.remaining())
     let actual = with (WorkBuf = mut work) {
-        merkle_fold_bounded_const<16, HEIGHT, TestDomain, MemCursor>(
-            domain,
-            leaf: VALUE,
-            leaf_index: index,
-            signature: mut bounded,
-        )
+        merkle_fold_unrolled(domain, leaf: VALUE, path, signature: mut unrolled)
     }
     core::assert(actual.to_word() == expected.to_word())
-    core::assert(bounded.len() == 32 - HEIGHT * 16)
+    core::assert(unrolled.remaining() == 64 - HEIGHT * 16)
+    core::assert(rolled.remaining() == unrolled.remaining())
 }
 
 #[test]
-fn hashsig_bounded_merkle_fold_matches_rolled() {
-    compare_merkle_folds<0>(index: 0)
-    compare_merkle_folds<1>(index: 0)
-    compare_merkle_folds<1>(index: 1)
-    compare_merkle_folds<2>(index: 0)
-    compare_merkle_folds<2>(index: 1)
-    compare_merkle_folds<2>(index: 2)
-    compare_merkle_folds<2>(index: 3)
+fn hashsig_unrolled_merkle_fold_matches_rolled() {
+    check_local<0>(leaf: 0)
+    check_local<1>(leaf: 0)
+    check_local<1>(leaf: 1)
+    check_local<2>(leaf: 0)
+    check_local<2>(leaf: 1)
+    check_local<2>(leaf: 2)
+    check_local<2>(leaf: 3)
+    check_local<3>(leaf: 5)
+    check_local<4>(leaf: 0)
+    check_local<4>(leaf: 5)
+    check_local<4>(leaf: 10)
+    check_local<4>(leaf: 15)
+
+    // FORS keeps the opening number above the local leaf bits all the
+    // way to the root. Cover both directions on the final level.
+    check_fors<1>(opening: 0, leaf: 1, index: 1)
+    check_fors<1>(opening: 1, leaf: 0, index: 2)
+    check_fors<1>(opening: 1, leaf: 1, index: 3)
+    check_fors<3>(opening: 15, leaf: 1, index: 121)
+    check_fors<4>(opening: 16, leaf: 0, index: 256)
+    check_fors<4>(opening: 16, leaf: 15, index: 271)
+    check_fors<4>(opening: 23, leaf: 15, index: 383)
+
+    // Bits above the local leaf must never change the opening number.
+    check_fors<4>(opening: 16, leaf: 0xff, index: 271)
+}
+
+#[test]
+fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
+    var bytes = MemBuffer::new(32)
+    bytes.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    var signature = bytes.span().cursor()
+    let seed = signature.take_digest<16>()
+    core::assert(signature.remaining() == 16)
+    let value = signature.take_digest<16>()
+    core::assert(signature.remaining() == 0)
+    core::assert(seed == SEED && value == VALUE)
+
+    var work = Scratch<32>::new()
+    let hash = with (WorkBuf = mut work) {
+        var input = Preimage::new()
+        // The second field must overwrite the first store's trailing bytes.
+        input.push_word(seed.raw | 0xffff, len: 16)
+        input.push_digest(value)
+        input.hash()
+    }
+    core::assert(hash == std::evm::crypto::keccak256(bytes.span()))
+}
+
+#[test]
+fn hashsig_wots_maximum_digit_sums() {
+    let ones: u256 = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: ones)) == 192)
+    core::assert(wots_digit_sum<WotsSpec<18, 2, 147, false>>(digest: Digest<18>::from_raw(raw: ones)) == 216)
+    // The 22-byte case must use the fallback because 264 exceeds the modulus.
+    core::assert(wots_digit_sum<WotsSpec<21, 2, 1, false>>(digest: Digest<21>::from_raw(raw: ones)) == 252)
+    core::assert(wots_digit_sum<WotsSpec<22, 2, 1, false>>(digest: Digest<22>::from_raw(raw: ones)) == 264)
+    core::assert(wots_digit_sum<WotsSpec<18, 4, 340, false>>(digest: Digest<18>::from_raw(raw: ones)) == 540)
+    core::assert(wots_digit_sum<WotsSpec<20, 4, 375, false>>(digest: Digest<20>::from_raw(raw: ones)) == 600)
+    core::assert(wots_digit_sum<WotsSpec<32, 4, 1, false>>(digest: Digest<32>::from_raw(raw: ones)) == 960)
 }
 
 #[test]
@@ -169,42 +233,43 @@ fn hashsig_primitives_match_spec_preimages() {
 
     var input = MemBuffer::new(32)
     input.write_word(offset: 0, value: VALUE.raw | (VALUE.raw >> 128))
-    var compression = Scratch<{ 32 + MiniWots::CHAINS * MiniWots::N + MiniWots::SIG_STAGING_EXTRA }>::new()
+    var compression = Scratch<{ 32 + MiniWots::CHAINS_LEN + MiniWots::SIG_STAGING_EXTRA }>::new()
     compression.write_digest(offset: 0, value: SEED)
     compression.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 5))
 
     let domain = TestDomain {}
     // Digits 3 and 1. Only the second chain moves, through positions 1 and 2.
-    let cursor = MemCursor::from_span(span: input.span())
+    var cursor = input.span().cursor()
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemCursor, 32>(
+        wots_complete<MiniWots, 32>(
             digest: Digest<16>::from_raw(raw: 0xd0 << 248),
-            signature: cursor,
+            signature: mut cursor,
             domain,
         )
     }
     let Option::Some(leaf) = leaf_opt else { core::panic() }
     core::assert(leaf.to_word() == 0x845a017a1f89c4c90a30d9cd6cbfedbf << 128)
 
-    var bad_cursor = MemCursor::from_span(span: input.span())
+    var bad_cursor = input.span().cursor()
     let bad_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
-        wots_complete<MiniWots, TestDomain, MemCursor, 32>(
+        wots_complete<MiniWots, 32>(
             digest: Digest<16>::from_raw(raw: 0xc0 << 248),
-            signature: bad_cursor,
+            signature: mut bad_cursor,
             domain,
         )
     }
     let Option::None = bad_opt else { core::panic() }
+    core::assert(cursor.remaining() == 0)
+    core::assert(bad_cursor.remaining() == 32)
 
     input.write_word(offset: 0, value: VALUE.raw >> 128)
     // At leaf index 3, both siblings precede the computed node.
-    var path_cursor = MemCursor::from_span(span: input.span())
+    var path_cursor = input.span().cursor()
     let root = with (WorkBuf = mut work) {
-        merkle_fold<16, TestDomain, MemCursor>(
+        merkle_fold<false>(
             domain,
             leaf: VALUE,
-            leaf_index: 3,
-            height: 2,
+            path: MerklePath::local(leaf: 3, height: 2),
             signature: mut path_cursor,
         )
     }
@@ -212,30 +277,184 @@ fn hashsig_primitives_match_spec_preimages() {
 
     // Verify 4-bit LEAST_FIRST fast SWAR path matches compact rolled path.
     var input4 = MemBuffer::new(32)
-    input4.write_word(offset: 0, value: 0x1122334455667788 << 192)
-    var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS * MiniWots4Le::N + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
-    var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS * MiniWots4Le::N + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
+    input4.write_word(offset: 0, value: (0x1122334455667788 << 192) | (0xaabbccdd << 160))
+    var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
+    var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
     comp_fast.write_digest(offset: 0, value: SEED)
     comp_fast.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
     comp_compact.write_digest(offset: 0, value: SEED)
     comp_compact.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
-    // Nibbles of 0x2f, 0x14: sum = 2 + 15 + 1 + 4 = 22.
-    let digest4 = Digest<2>::from_raw(raw: 0x2f14 << 240)
+    // Low nibble first. The final digit is 15, so its input passes through unchanged.
+    let digest4 = Digest<2>::from_raw(raw: 0x21f4 << 240)
+    var fast_cursor = input4.span().cursor()
+    var compact_cursor = fast_cursor
     let fast4 = with (WorkBuf = mut work, LeafBuf = mut comp_fast) {
-        wots_complete<MiniWots4Le, TestDomain, MemCursor, 32>(
+        wots_complete<MiniWots4Le, 32>(
             digest: digest4,
-            signature: MemCursor::from_span(span: input4.span()),
+            signature: mut fast_cursor,
             domain,
         )
     }
     let compact4 = with (WorkBuf = mut work, LeafBuf = mut comp_compact) {
-        wots_complete_compact<MiniWots4Le, TestDomain, MemCursor, 32>(
+        wots_complete_compact<MiniWots4Le, 32>(
             digest: digest4,
-            signature: MemCursor::from_span(span: input4.span()),
+            signature: mut compact_cursor,
             domain,
         )
     }
     let Option::Some(f4) = fast4 else { core::panic() }
     let Option::Some(c4) = compact4 else { core::panic() }
+    // With two-byte digests each full-word endpoint store spans 16 lanes.
+    // Compare every packed endpoint against the independently read signature.
+    let fast_endpoints = comp_fast.read_word(offset: 32) >> 192
+    let compact_endpoints = comp_compact.read_word(offset: 32) >> 192
+    core::assert(fast_endpoints == compact_endpoints)
+    core::assert((fast_endpoints & 0xffff) == 0x7788)
     core::assert(f4.to_word() == c4.to_word())
+    core::assert(fast_cursor.remaining() == 24)
+    core::assert((fast_cursor.peek_word() >> 224) == 0xaabbccdd)
+    core::assert(compact_cursor.remaining() == fast_cursor.remaining())
+}
+
+/// Test-only 3-field ABI head offset table check using `core::codec::{ByteCursor, HeadScan}`.
+fn validate_verify_bytes_head<S: core::codec::ByteSeq + Copy>(
+    _ seq: S,
+) -> core::result::Result<core::codec::CodecError, (usize, usize, usize)> {
+    let scope = seq.byte_len()
+    if scope < 96 {
+        return core::result::Result::Err(core::codec::CodecError::Truncated)
+    }
+    var cur = match core::codec::ByteCursor::subrange(seq, 0, scope) {
+        core::result::Result::Ok(c) => c,
+        core::result::Result::Err(e) => return core::result::Result::Err(e),
+    }
+    var scan = core::codec::HeadScan::new(96, scope)
+    var offs: [usize; 3] = [0; 3]
+    var i: usize = 0
+    while i < 3 {
+        let (off_u, next_cur) = match cur.read_be_u256() {
+            core::result::Result::Ok(v) => v,
+            core::result::Result::Err(e) => return core::result::Result::Err(e),
+        }
+        cur = next_cur
+        if off_u > (usize::max() as u256) {
+            cur.abort()
+            return core::result::Result::Err(core::codec::CodecError::OffsetOverflow)
+        }
+        let off: usize = off_u.downcast_truncate()
+        scan = match scan.step(off) {
+            core::result::Result::Ok(s) => s,
+            core::result::Result::Err(e) => {
+                cur.abort()
+                return core::result::Result::Err(e)
+            }
+        }
+        offs[i] = off
+        i += 1
+    }
+    cur.abort()
+    match scan.finish() {
+        core::result::Result::Ok(_) => core::result::Result::Ok((offs[0], offs[1], offs[2])),
+        core::result::Result::Err(e) => core::result::Result::Err(e),
+    }
+}
+
+struct ClobberWorkOp {}
+
+impl ingot::primitives::HMsgOp<(), ()> for ClobberWorkOp {
+    fn run(self, _ unit: ())
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset: 0, value: 0xdeadbeef)
+    }
+}
+
+#[test]
+fn hashsig_metaprog_framing_phases_and_codec_head() {
+    // 1. Compile-time domain frame packing matches hand-shifted FIPS 205 constants bit-for-bit.
+    core::assert(
+        ingot::xmss_144::FRAME_WORD
+            == 0x001a6c65616e584d53533a6e31383a6833323a77347637325431343700000000
+    )
+    let v2_ctx: [u8; 40] = [
+        b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':', b'n', b'1', b'8',
+        b':', b'h', b'5', b'.', b'5', b'.', b'1', b'8', b':', b'k', b'1', b'6', b'a', b'1', b'0',
+        b'w', b'1', b'6', b'v', b'3', b'6', b'T', b'3', b'4', b'0',
+    ]
+    let v2_words = ingot::meta_gen::pack_domain_frame<40, 2>(v2_ctx)
+    core::assert(
+        v2_words[0] == 0x00286c65616e535048494e43533a6e31383a68352e352e31383a6b3136613130
+    )
+    core::assert(
+        v2_words[1] == 0x7731367633365433343000000000000000000000000000000000000000000000
+    )
+
+    // 2. Compile-time Generate scheme validators succeeded.
+    core::assert(ingot::meta_gen::sphincs_v1_valid::VALIDATED)
+    core::assert(ingot::meta_gen::sphincs_v2_valid::VALIDATED)
+    core::assert(ingot::meta_gen::sphincs_160_valid::VALIDATED)
+
+    // 3. Bounded chain_tail_n returns value unchanged when from >= MAX_DIGIT.
+    var chain_work = Scratch<64>::new()
+    let domain = TestDomain {}
+    let unchanged = with (WorkBuf = mut chain_work) {
+        ingot::primitives::chain_tail_n<16, 3>(from: 3, domain, chain: 0, value: SEED)
+    }
+    core::assert(unchanged == SEED)
+
+    // 4. Affine HMsgPhase -> StepPhase restores seed at offset 0 of both scratchpads.
+    var hmsg = ingot::primitives::HMsgPhase<64, 64>::new()
+    hmsg.with_hmsg(ClobberWorkOp {}, ())
+    let step = hmsg.into_step_phase(seed: SEED)
+    core::assert(step.read_work_word(offset: 0) == SEED.raw)
+    core::assert(step.read_comp_word(offset: 0) == SEED.raw)
+
+    // 5. core::codec HeadScan head-table validator accepts (0x60, 0xc0, 0x120)
+    // and rejects truncated, non-canonical first offset, unordered, and past-scope offsets.
+    var canon: [u8; 320] = [0; 320]
+    canon[31] = 0x60
+    canon[63] = 0xc0
+    canon[94] = 0x01
+    canon[95] = 0x20
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Ok((o0, o1, o2)) => {
+            core::assert(o0 == 0x60 && o1 == 0xc0 && o2 == 0x120)
+        }
+        core::result::Result::Err(_) => core::panic(),
+    }
+
+    // Non-canonical first offset (0x80 instead of 0x60) must fail with FirstOffset.
+    canon[31] = 0x80
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::FirstOffset { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Unordered offsets (0x60, 0x120, 0xc0) must fail with OffsetUnordered.
+    canon[31] = 0x60
+    canon[62] = 0x01
+    canon[63] = 0x20
+    canon[94] = 0x00
+    canon[95] = 0xc0
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::OffsetUnordered { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Past-scope offset (0x60, 0xc0, 0x200 > 320) must fail with OffsetPastScope.
+    canon[62] = 0x00
+    canon[63] = 0xc0
+    canon[94] = 0x02
+    canon[95] = 0x00
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::OffsetPastScope { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Truncated input (< 96 bytes) must fail with Truncated.
+    let short: [u8; 64] = [0; 64]
+    match validate_verify_bytes_head(short) {
+        core::result::Result::Err(core::codec::CodecError::Truncated) => {}
+        _ => core::panic(),
+    }
 }
