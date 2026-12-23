@@ -1,28 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Solidity ABI entry points for the hash signature verifiers.
 
-use core::abi::{Abi, AbiSize}
-use std::abi::{Bytes, Bytes32, CalldataBytesView, Sol}
-use ingot::inputs::{CalldataBytes, SplitWords}
+use core::{PackedBytes, WordPrefix}
+use core::abi::{Abi, AbiSize, BytesView}
+use std::abi::{Bytes, Bytes32, Sol}
+use std::evm::CallData
 use ingot::lean_sphincs::{self, Layout, SphincsParams, valid_sphincs}
-use ingot::primitives::{ByteSlice, WotsParams}
+use ingot::primitives::WotsParams
 use ingot::{lean_xmss, sphincs_160, sphincs_v1, sphincs_v2, xmss_144}
 
-// The decoder validated the payload. Retain its calldata range for the
-// same word reads and bulk copies used by the raw protocol verifier.
-fn calldata(_ bytes: CalldataBytesView) -> CalldataBytes {
-    CalldataBytes { start: bytes.start(), len: bytes.len() }
+/// Split a 32-byte public key into its two 16-byte halves in wire order.
+#[inline(always)]
+fn key_from_word(_ key: Bytes32) -> (WordPrefix<16>, WordPrefix<16>) {
+    (WordPrefix<16>::from_word(key.val), WordPrefix<16>::from_word(key.val << 128))
 }
 
-impl ByteSlice for Bytes32 {
-    fn len(self) -> usize {
-        32
-    }
+#[inline(always)]
+fn message_from_word(_ message: Bytes32) -> PackedBytes<32> {
+    PackedBytes<32>::from_words([message.val])
+}
 
-    #[arithmetic(unchecked)]
-    fn read_word_prefix(self, offset: usize) -> u256 {
-        self.val << ((offset * 8) as u256)
-    }
+#[inline(always)]
+fn message_from_split<const N: usize>(first: Bytes32, tail: Bytes32) -> PackedBytes<N> {
+    assert!(N > 32 && N <= 64)
+    var out = PackedBytes<N>::zeroed()
+    out.set_word(0, first.val)
+    out.set_word(1, tail.val)
+    out
 }
 
 pub msg Verify32 {
@@ -33,10 +37,10 @@ pub msg Verify32 {
 pub contract LeanXmssVerifier {
     recv Verify32 {
         Verify { key, message, ref signature } -> bool {
-            lean_xmss::verify_slices(
-                public_key: key,
-                message,
-                signature: calldata(signature),
+            lean_xmss::verify_parts(
+                public_key: key_from_word(key),
+                message: message_from_word(message),
+                signature: signature.view(),
             )
         }
     }
@@ -45,10 +49,10 @@ pub contract LeanXmssVerifier {
 pub contract LeanSphincsV1Verifier {
     recv Verify32 {
         Verify { key, message, ref signature } -> bool {
-            sphincs_v1::verify_slices(
-                public_key: key,
-                message,
-                signature: calldata(signature),
+            sphincs_v1::verify_parts(
+                public_key: key_from_word(key),
+                message: message_from_word(message),
+                signature: signature.view(),
             )
         }
     }
@@ -84,38 +88,21 @@ pub contract LeanXmss144Verifier {
         Verify { seed, root, message, tail, ref signature } -> bool {
             // The fixed 36-byte ABI passes key[0..18] (root), key[18..36] (P),
             // message[0..32], and message[32..36] in zero-padded 32-byte words.
+            // `VerifySplitWords` names the first two slots `(seed, root)` for
+            // SPHINCS, while XMSS wire order is `(root, seed)`.
             if !valid_padding<NODE_LEN, { xmss_144::MESSAGE_LEN }>(first: seed, second: root, tail) {
                 return false
             }
-            xmss_144::verify_slices(
-                public_key: SplitWords<NODE_LEN, { xmss_144::PUBLIC_KEY_LEN }> {
-                    first: seed.val,
-                    second: root.val,
-                },
-                message: SplitWords<32, { xmss_144::MESSAGE_LEN }> {
-                    first: message.val,
-                    second: tail.val,
-                },
-                signature: calldata(signature),
+            xmss_144::verify_parts(
+                public_key: (
+                    WordPrefix<NODE_LEN>::from_word(seed.val),
+                    WordPrefix<NODE_LEN>::from_word(root.val),
+                ),
+                message: message_from_split<{ xmss_144::MESSAGE_LEN }>(first: message, tail),
+                signature: signature.view(),
             )
         }
     }
-}
-
-// Only the signature start selects the unrolled path. The key and message
-// may be anywhere, even if the signature is at its usual offset. Both paths
-// use the decoded lengths and share the same scratch allocation.
-#[inline(always)]
-fn verify_sphincs<S: SphincsParams, K: ByteSlice, M: ByteSlice>(
-    public_key: K,
-    message: M,
-    signature: CalldataBytes,
-    expected_start: u256,
-) -> bool
-    where valid_sphincs<S>()
-{
-    let layout = Layout::Calldata { variable_start: signature.start != expected_start }
-    lean_sphincs::verify_slices<S>(public_key, message, signature, layout)
 }
 
 // Selector, argument head, then the signature length word.
@@ -127,25 +114,35 @@ fn verify_split<S: SphincsParams>(
     root: Bytes32,
     message: Bytes32,
     tail: Bytes32,
-    signature: CalldataBytes,
+    signature: BytesView<CallData>,
 ) -> bool
     where valid_sphincs<S>()
 {
     if !valid_padding<S::Wots::N, S::MESSAGE_LEN>(first: seed, second: root, tail) {
         return false
     }
-    verify_sphincs<S>(
-        public_key: SplitWords<S::Wots::N, S::PUBLIC_KEY_LEN> { first: seed.val, second: root.val },
-        message: SplitWords<32, S::MESSAGE_LEN> { first: message.val, second: tail.val },
+    let layout = Layout::Calldata { variable_start: signature.start() != SPLIT_SIGNATURE_START }
+    lean_sphincs::verify_parts<S>(
+        public_key: (
+            WordPrefix<S::Wots::N>::from_word(seed.val),
+            WordPrefix<S::Wots::N>::from_word(root.val),
+        ),
+        message: message_from_split<S::MESSAGE_LEN>(first: message, tail),
         signature,
-        expected_start: SPLIT_SIGNATURE_START,
+        layout,
     )
 }
 
 pub contract LeanSphincsV2Verifier {
     recv VerifySplitWords {
         Verify { seed, root, message, tail, ref signature } -> bool {
-            verify_split<sphincs_v2::Parameters>(seed, root, message, tail, signature: calldata(signature))
+            verify_split<sphincs_v2::Parameters>(
+                seed,
+                root,
+                message,
+                tail,
+                signature: signature.view(),
+            )
         }
     }
 }
@@ -153,7 +150,13 @@ pub contract LeanSphincsV2Verifier {
 pub contract LeanSphincs160Verifier {
     recv VerifySplitWords {
         Verify { seed, root, message, tail, ref signature } -> bool {
-            verify_split<sphincs_160::Parameters>(seed, root, message, tail, signature: calldata(signature))
+            verify_split<sphincs_160::Parameters>(
+                seed,
+                root,
+                message,
+                tail,
+                signature: signature.view(),
+            )
         }
     }
 }
@@ -169,10 +172,10 @@ pub(ingot) const BYTES_HEAD_END: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify
 pub contract LeanXmssBytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            lean_xmss::verify_slices(
-                public_key: calldata(key),
-                message: calldata(message),
-                signature: calldata(signature),
+            lean_xmss::verify_bytes(
+                public_key: key.view(),
+                message: message.view(),
+                signature: signature.view(),
             )
         }
     }
@@ -181,10 +184,10 @@ pub contract LeanXmssBytesVerifier {
 pub contract LeanXmss144BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            xmss_144::verify_slices(
-                public_key: calldata(key),
-                message: calldata(message),
-                signature: calldata(signature),
+            xmss_144::verify_bytes(
+                public_key: key.view(),
+                message: message.view(),
+                signature: signature.view(),
             )
         }
     }
@@ -193,10 +196,10 @@ pub contract LeanXmss144BytesVerifier {
 pub contract LeanSphincsV1BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            sphincs_v1::verify_slices(
-                public_key: calldata(key),
-                message: calldata(message),
-                signature: calldata(signature),
+            sphincs_v1::verify_bytes(
+                public_key: key.view(),
+                message: message.view(),
+                signature: signature.view(),
             )
         }
     }
@@ -209,11 +212,13 @@ const BYTES_SIGNATURE_START: u256 = BYTES_HEAD_END + 2 * (32 + 64) + 32
 pub contract LeanSphincsV2BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            verify_sphincs<sphincs_v2::Parameters>(
-                public_key: calldata(key),
-                message: calldata(message),
-                signature: calldata(signature),
-                expected_start: BYTES_SIGNATURE_START,
+            let sig = signature.view()
+            let layout = Layout::Calldata { variable_start: sig.start() != BYTES_SIGNATURE_START }
+            lean_sphincs::verify_bytes<sphincs_v2::Parameters>(
+                public_key: key.view(),
+                message: message.view(),
+                signature: sig,
+                layout,
             )
         }
     }
@@ -222,7 +227,11 @@ pub contract LeanSphincsV2BytesVerifier {
 pub contract LeanSphincs160BytesVerifier {
     recv VerifyBytes {
         Verify { ref key, ref message, ref signature } -> bool {
-            sphincs_160::verify_canonical(key, message, signature)
+            sphincs_160::verify_canonical(
+                key: key.view(),
+                message: message.view(),
+                signature: signature.view(),
+            )
         }
     }
 }

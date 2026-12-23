@@ -2,17 +2,24 @@
 //! EIP-8141 input is key hash || 32-byte message || public key || signature.
 //! The signed message is right-padded with zeros to the scheme's message length.
 
-use core::MemSpan
-use core::abi::ByteSource
+use core::{MemSpan, PackedBytes}
+use core::abi::{ByteSource, BytesView}
 use std::evm::{CallData, revert_empty}
 use std::evm::crypto::keccak256
-use ingot::inputs::{CalldataBytes, SplitWords}
+use std::evm::packed::keccak_packed
 use ingot::lean_sphincs::{self, SphincsParams, valid_sphincs}
-use ingot::primitives::{ByteCursor, ByteSlice, Scratch, SignatureInput}
+use ingot::primitives::{SignatureInput, read_key_pair}
 
 pub const PROTOCOL_KEY_LEN: usize = 32
 pub const PROTOCOL_MSG_LEN: usize = 32
 pub const PROTOCOL_PK_OFFSET: usize = PROTOCOL_KEY_LEN + PROTOCOL_MSG_LEN
+
+#[inline(always)]
+fn padded_message<const N: usize>(_ word: u256) -> PackedBytes<N> {
+    var out = PackedBytes<N>::zeroed()
+    out.set_word(0, word)
+    out
+}
 
 pub(ingot) fn verify_input<S: SphincsParams>(_ input: MemSpan) -> bool
     where valid_sphincs<S>()
@@ -22,13 +29,12 @@ pub(ingot) fn verify_input<S: SphincsParams>(_ input: MemSpan) -> bool
         return false
     }
     let pk = input.slice(offset: PROTOCOL_PK_OFFSET, len: S::PUBLIC_KEY_LEN)
-    if keccak256(pk) != input.read_word_prefix(offset: 0) {
+    if keccak256(pk) != input.word_at(0) {
         return false
     }
-    let word = input.read_word_prefix(offset: PROTOCOL_KEY_LEN)
     lean_sphincs::verify_compact<S>(
         public_key: pk,
-        message: SplitWords<32, S::MESSAGE_LEN> { first: word, second: 0 },
+        message: padded_message<S::MESSAGE_LEN>(input.word_at(PROTOCOL_KEY_LEN as u256)),
         signature: input.tail(sig_offset),
     )
 }
@@ -44,18 +50,23 @@ pub(ingot) fn verify_calldata<S: SphincsParams>()
         revert_empty()
     }
 
-    let public_key = CalldataBytes { start: PROTOCOL_PK_OFFSET as u256, len: S::PUBLIC_KEY_LEN }
-    var pk = Scratch<S::PUBLIC_KEY_LEN>::new()
-    var key = public_key.cursor()
-    key.copy_next(dest: pk.ptr_at(offset: 0), len: S::PUBLIC_KEY_LEN)
-    if pk.keccak(len: S::PUBLIC_KEY_LEN) != cd.word_at(0) {
+    let public_key = BytesView::new(
+        input: cd,
+        start: PROTOCOL_PK_OFFSET as u256,
+        len: S::PUBLIC_KEY_LEN,
+    )
+    if keccak_packed(public_key) != cd.word_at(0) {
         revert_empty()
     }
 
     let ok = lean_sphincs::verify_unrolled<S>(
-        public_key,
-        message: SplitWords<32, S::MESSAGE_LEN> { first: cd.word_at(PROTOCOL_KEY_LEN as u256), second: 0 },
-        signature: CalldataBytes { start: sig_offset as u256, len: S::SIGNATURE_LEN },
+        public_key: read_key_pair<S::Wots::N>(cd, PROTOCOL_PK_OFFSET as u256),
+        message: padded_message<S::MESSAGE_LEN>(cd.word_at(PROTOCOL_KEY_LEN as u256)),
+        signature: BytesView::new(
+            input: cd,
+            start: sig_offset as u256,
+            len: S::SIGNATURE_LEN,
+        ),
     )
     if !ok {
         revert_empty()

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use core::{Copy, MemBuffer, MemSpan, Option}
+use core::{Copy, MemBuffer, MemSpan, Option, ScratchBuffer, WordPrefix}
+use std::evm::crypto::keccak256
 use ingot::primitives::{
     ByteCursor,
     ChainStep,
-    Digest,
     LeafBuf,
     MerklePath,
     NodeStep,
     Preimage,
-    Scratch,
     SignatureInput,
     WorkBuf,
     WotsSpec,
@@ -22,8 +21,8 @@ use ingot::primitives::{
     xmss_address,
 }
 
-const SEED: Digest<16> = Digest { raw: 0x0102030405060708090a0b0c0d0e0f10 << 128 }
-const VALUE: Digest<16> = Digest { raw: 0x09090909090909090909090909090909 << 128 }
+const SEED: WordPrefix<16> = WordPrefix::from_word(0x0102030405060708090a0b0c0d0e0f10 << 128)
+const VALUE: WordPrefix<16> = WordPrefix::from_word(0x09090909090909090909090909090909 << 128)
 
 type TestWotsBe = WotsSpec<16, 2, 4, false>
 type TestWotsLe = WotsSpec<16, 2, 4, true>
@@ -37,16 +36,16 @@ impl ChainStep<16> for TestDomain {
         uses (work: mut WorkBuf)
     {}
 
-    fn step_hash(self, chain: usize, from: usize, value: Digest<16>) -> Digest<16>
+    fn step_hash(self, chain: usize, from: usize, value: WordPrefix<16>) -> WordPrefix<16>
         uses (work: mut WorkBuf)
     {
         work.write_word(
             offset: 16,
             value: xmss_address(tag: 1, step: from.downcast_unchecked(), high: 0, low: 5),
         )
-        work.write_word(offset: 32, value: value.raw)
+        work.write_word(offset: 32, value: value.word_unmasked())
         work.write_word(offset: 48, value: (chain as u256) << 248)
-        Digest<16>::from_raw(raw: work.keccak(len: 64))
+        WordPrefix<16>::from_word(work.keccak(len: 64))
     }
 }
 
@@ -55,13 +54,13 @@ impl ChainStep<2> for TestDomain {
         uses (work: mut WorkBuf)
     {}
 
-    fn step_hash(self, chain: usize, from: usize, value: Digest<2>) -> Digest<2>
+    fn step_hash(self, chain: usize, from: usize, value: WordPrefix<2>) -> WordPrefix<2>
         uses (work: mut WorkBuf)
     {
-        work.write_word(offset: 0, value: SEED.raw)
+        work.write_word(offset: 0, value: SEED.word_unmasked())
         work.write_word(offset: 16, value: xmss_address(tag: 1, step: 0, high: 0, low: (chain * 16 + from).downcast_truncate()))
-        work.write_word(offset: 32, value: value.raw)
-        Digest<2>::from_raw(raw: work.keccak(len: 34))
+        work.write_word(offset: 32, value: value.word_unmasked())
+        WordPrefix<2>::from_word(work.keccak(len: 34))
     }
 }
 
@@ -120,10 +119,18 @@ fn check_fors<const HEIGHT: usize>(opening: usize, leaf: u64, index: u64) {
 
 fn compare_merkle_folds<const HEIGHT: usize>(_ path: MerklePath) {
     var input = MemBuffer::new(64)
-    input.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
-    input.write_word(offset: 32, value: VALUE.raw | (SEED.raw >> 128))
-    var work = Scratch<80>::new()
-    work.write_digest(offset: 0, value: SEED)
+    input.write_word(
+            offset: 0,
+            value: SEED.word_unmasked() | (VALUE.word_unmasked() >> 128),
+        )
+    input.write_word(
+            offset: 32,
+            value: VALUE.word_unmasked() | (SEED.word_unmasked() >> 128),
+        )
+    var work = unsafe {
+        ScratchBuffer<80>::uninit()
+    }
+    work.write_prefix(offset: 0, value: SEED)
     var rolled = input.span().cursor()
     var unrolled = rolled
     var paired = rolled
@@ -176,7 +183,10 @@ fn hashsig_unrolled_merkle_fold_matches_rolled() {
 #[test]
 fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
     var bytes = MemBuffer::new(32)
-    bytes.write_word(offset: 0, value: SEED.raw | (VALUE.raw >> 128))
+    bytes.write_word(
+            offset: 0,
+            value: SEED.word_unmasked() | (VALUE.word_unmasked() >> 128),
+        )
     var signature = bytes.span().cursor()
     let seed = signature.take_digest<16>()
     core::assert(signature.remaining() == 16)
@@ -184,11 +194,13 @@ fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
     core::assert(signature.remaining() == 0)
     core::assert(seed == SEED && value == VALUE)
 
-    var work = Scratch<32>::new()
+    var work = unsafe {
+        ScratchBuffer<32>::uninit()
+    }
     let hash = with (WorkBuf = mut work) {
         var input = Preimage::new()
         // The second field must overwrite the first store's trailing bytes.
-        input.push_word(seed.raw | 0xffff, len: 16)
+        input.push_word(seed.word_unmasked() | 0xffff, len: 16)
         input.push_digest(value)
         input.hash()
     }
@@ -198,14 +210,28 @@ fn hashsig_cursor_and_preimage_use_only_significant_bytes() {
 #[test]
 fn hashsig_wots_maximum_digit_sums() {
     let ones: u256 = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: ones)) == 192)
-    core::assert(wots_digit_sum<WotsSpec<18, 2, 147, false>>(digest: Digest<18>::from_raw(raw: ones)) == 216)
+    core::assert(
+        wots_digit_sum<TestWotsBe>(digest: WordPrefix<16>::from_word(ones)) == 192,
+    )
+    core::assert(
+        wots_digit_sum<WotsSpec<18, 2, 147, false>>(digest: WordPrefix<18>::from_word(ones)) == 216,
+    )
     // The 22-byte case must use the fallback because 264 exceeds the modulus.
-    core::assert(wots_digit_sum<WotsSpec<21, 2, 1, false>>(digest: Digest<21>::from_raw(raw: ones)) == 252)
-    core::assert(wots_digit_sum<WotsSpec<22, 2, 1, false>>(digest: Digest<22>::from_raw(raw: ones)) == 264)
-    core::assert(wots_digit_sum<WotsSpec<18, 4, 340, false>>(digest: Digest<18>::from_raw(raw: ones)) == 540)
-    core::assert(wots_digit_sum<WotsSpec<20, 4, 375, false>>(digest: Digest<20>::from_raw(raw: ones)) == 600)
-    core::assert(wots_digit_sum<WotsSpec<32, 4, 1, false>>(digest: Digest<32>::from_raw(raw: ones)) == 960)
+    core::assert(
+        wots_digit_sum<WotsSpec<21, 2, 1, false>>(digest: WordPrefix<21>::from_word(ones)) == 252,
+    )
+    core::assert(
+        wots_digit_sum<WotsSpec<22, 2, 1, false>>(digest: WordPrefix<22>::from_word(ones)) == 264,
+    )
+    core::assert(
+        wots_digit_sum<WotsSpec<18, 4, 340, false>>(digest: WordPrefix<18>::from_word(ones)) == 540,
+    )
+    core::assert(
+        wots_digit_sum<WotsSpec<20, 4, 375, false>>(digest: WordPrefix<20>::from_word(ones)) == 600,
+    )
+    core::assert(
+        wots_digit_sum<WotsSpec<32, 4, 1, false>>(digest: WordPrefix<32>::from_word(ones)) == 960,
+    )
 }
 
 #[test]
@@ -213,28 +239,52 @@ fn hashsig_primitives_match_spec_preimages() {
     // The first address is the reference crate's address_layout test case.
     let address = xmss_address(tag: 3, step: 5, high: 0x12, low: 0x89abcdef)
     core::assert(address == 0xefcdab89120000a3 << 192)
-    var work = Scratch<80>::new()
-    work.write_digest(offset: 0, value: SEED)
+    var work = unsafe {
+        ScratchBuffer<80>::uninit()
+    }
+    work.write_prefix(offset: 0, value: SEED)
     work.write_word(offset: 16, value: address)
-    work.write_digest(offset: 32, value: VALUE)
+    work.write_prefix(offset: 32, value: VALUE)
     // Keccak over the §A.4 byte layout, computed with cast keccak.
-    core::assert(work.digest<16>(len: 48).to_word() == 0xed20346467dae8ac42f128caa28a1253 << 128)
-    core::assert(work.digest<18>(len: 48).to_word() == 0xed20346467dae8ac42f128caa28a1253fedd << 112)
+    core::assert(WordPrefix<16>::from_word(keccak256(work.head(48))).to_word() == 0xed20346467dae8ac42f128caa28a1253 << 128)
+    core::assert(WordPrefix<18>::from_word(keccak256(work.head(48))).to_word() == 0xed20346467dae8ac42f128caa28a1253fedd << 112)
     core::assert(permutations(bytes: 135) == 1 && permutations(bytes: 136) == 2)
 
     // Verify SWAR digit sum on full 16-byte digests (BE and LE invariant to byte order).
-    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0xd0 << 248)) == 4)
-    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0x0d << 248)) == 4)
-    core::assert(wots_digit_sum<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0x0d << 248)) == 4)
-    core::assert(wots_digit_sum<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0xc0 << 248)) == 3)
-    core::assert(wots_normalize_digits<TestWotsBe>(digest: Digest<16>::from_raw(raw: 0xe4 << 248)) == 0xe4 << 248)
-    core::assert(wots_normalize_digits<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0xe4 << 248)) == 0x1b << 248)
-    core::assert(wots_normalize_digits<TestWotsLe>(digest: Digest<16>::from_raw(raw: 0xd0 << 248)) == 0x07 << 248)
+    core::assert(
+        wots_digit_sum<TestWotsBe>(digest: WordPrefix<16>::from_word(0xd0 << 248)) == 4,
+    )
+    core::assert(
+        wots_digit_sum<TestWotsBe>(digest: WordPrefix<16>::from_word(0x0d << 248)) == 4,
+    )
+    core::assert(
+        wots_digit_sum<TestWotsLe>(digest: WordPrefix<16>::from_word(0x0d << 248)) == 4,
+    )
+    core::assert(
+        wots_digit_sum<TestWotsBe>(digest: WordPrefix<16>::from_word(0xc0 << 248)) == 3,
+    )
+    core::assert(
+        wots_normalize_digits<TestWotsBe>(digest: WordPrefix<16>::from_word(0xe4 << 248))
+            == 0xe4 << 248,
+    )
+    core::assert(
+        wots_normalize_digits<TestWotsLe>(digest: WordPrefix<16>::from_word(0xe4 << 248))
+            == 0x1b << 248,
+    )
+    core::assert(
+        wots_normalize_digits<TestWotsLe>(digest: WordPrefix<16>::from_word(0xd0 << 248))
+            == 0x07 << 248,
+    )
 
     var input = MemBuffer::new(32)
-    input.write_word(offset: 0, value: VALUE.raw | (VALUE.raw >> 128))
-    var compression = Scratch<{ 32 + MiniWots::CHAINS_LEN + MiniWots::SIG_STAGING_EXTRA }>::new()
-    compression.write_digest(offset: 0, value: SEED)
+    input.write_word(
+            offset: 0,
+            value: VALUE.word_unmasked() | (VALUE.word_unmasked() >> 128),
+        )
+    var compression = unsafe {
+        ScratchBuffer<{ 32 + MiniWots::CHAINS_LEN + MiniWots::SIG_STAGING_EXTRA }>::uninit()
+    }
+    compression.write_prefix(offset: 0, value: SEED)
     compression.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 5))
 
     let domain = TestDomain {}
@@ -242,7 +292,7 @@ fn hashsig_primitives_match_spec_preimages() {
     var cursor = input.span().cursor()
     let leaf_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<MiniWots, 32>(
-            digest: Digest<16>::from_raw(raw: 0xd0 << 248),
+            digest: WordPrefix<16>::from_word(0xd0 << 248),
             signature: mut cursor,
             domain,
         )
@@ -253,7 +303,7 @@ fn hashsig_primitives_match_spec_preimages() {
     var bad_cursor = input.span().cursor()
     let bad_opt = with (WorkBuf = mut work, LeafBuf = mut compression) {
         wots_complete<MiniWots, 32>(
-            digest: Digest<16>::from_raw(raw: 0xc0 << 248),
+            digest: WordPrefix<16>::from_word(0xc0 << 248),
             signature: mut bad_cursor,
             domain,
         )
@@ -262,7 +312,7 @@ fn hashsig_primitives_match_spec_preimages() {
     core::assert(cursor.remaining() == 0)
     core::assert(bad_cursor.remaining() == 32)
 
-    input.write_word(offset: 0, value: VALUE.raw >> 128)
+    input.write_word(offset: 0, value: VALUE.word_unmasked() >> 128)
     // At leaf index 3, both siblings precede the computed node.
     var path_cursor = input.span().cursor()
     let root = with (WorkBuf = mut work) {
@@ -278,14 +328,14 @@ fn hashsig_primitives_match_spec_preimages() {
     // Verify 4-bit LEAST_FIRST fast SWAR path matches compact rolled path.
     var input4 = MemBuffer::new(32)
     input4.write_word(offset: 0, value: (0x1122334455667788 << 192) | (0xaabbccdd << 160))
-    var comp_fast = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
-    var comp_compact = Scratch<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::new()
-    comp_fast.write_digest(offset: 0, value: SEED)
+    var comp_fast = unsafe { ScratchBuffer<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::uninit() }
+    var comp_compact = unsafe { ScratchBuffer<{ 32 + MiniWots4Le::CHAINS_LEN + MiniWots4Le::SIG_STAGING_EXTRA }>::uninit() }
+    comp_fast.write_prefix(offset: 0, value: SEED)
     comp_fast.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
-    comp_compact.write_digest(offset: 0, value: SEED)
+    comp_compact.write_prefix(offset: 0, value: SEED)
     comp_compact.write_word(offset: 16, value: xmss_address(tag: 2, step: 0, high: 0, low: 7))
     // Low nibble first. The final digit is 15, so its input passes through unchanged.
-    let digest4 = Digest<2>::from_raw(raw: 0x21f4 << 240)
+    let digest4 = WordPrefix<2>::from_word(0x21f4 << 240)
     var fast_cursor = input4.span().cursor()
     var compact_cursor = fast_cursor
     let fast4 = with (WorkBuf = mut work, LeafBuf = mut comp_fast) {
@@ -306,8 +356,8 @@ fn hashsig_primitives_match_spec_preimages() {
     let Option::Some(c4) = compact4 else { core::panic() }
     // With two-byte digests each full-word endpoint store spans 16 lanes.
     // Compare every packed endpoint against the independently read signature.
-    let fast_endpoints = comp_fast.read_word(offset: 32) >> 192
-    let compact_endpoints = comp_compact.read_word(offset: 32) >> 192
+    let fast_endpoints = comp_fast.read_word(32) >> 192
+    let compact_endpoints = comp_compact.read_word(32) >> 192
     core::assert(fast_endpoints == compact_endpoints)
     core::assert((fast_endpoints & 0xffff) == 0x7788)
     core::assert(f4.to_word() == c4.to_word())
