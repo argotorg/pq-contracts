@@ -15,6 +15,7 @@ impl Parameters {
 impl SphincsParams for Parameters {
     // Primary specification §§I.1-I.3 and LeanSphincs.lean.
     type Wots = WotsSpec<16, 2, 128, false>
+    const VALIDATED: bool = ingot::meta_gen::sphincs_v1_valid::VALIDATED
     const MESSAGE_LEN: usize = 32
     const ADDRESS_LEN: usize = 32
     const FORS_TREES: usize = 24

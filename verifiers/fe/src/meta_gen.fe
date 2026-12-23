@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Compile-time domain-frame packing and scheme validation for PQ verifiers.
+
+use core::meta::{Code, DiagSite, Generate, Item, fail}
+use core::reflect::Reflect
+use ingot::lean_sphincs::SphincsParams
+use ingot::primitives::WotsParams
+
+const fn byte_count(bits: usize) -> usize { (bits + 7) / 8 }
+
+/// Pack a FIPS 205 pure domain frame `0x00 || len(context) || context` into
+/// big-endian left-aligned 32-byte words at compile time.
+///
+/// Works for arbitrary context lengths up to 255 bytes without splitting across
+/// 32-byte `String<N>` literals.
+pub(ingot) const fn pack_domain_frame<const L: usize, const W: usize>(
+    _ context: [u8; L],
+) -> [u256; W]
+    where L <= 255 && 2 + L <= 32 * W && 32 * (W - 1) < 2 + L
+{
+    var words: [u256; W] = [0; W]
+    // Byte 0 is 0x00; byte 1 is the context length.
+    words[0] = (L as u256) << 240
+    var i: usize = 0
+    while i < L {
+        let pos = 2 + i
+        let word_idx = pos / 32
+        let byte_in_word = pos % 32
+        let shift = ((31 - byte_in_word) * 8) as u256
+        words[word_idx] = words[word_idx] | ((context[i] as u256) << shift)
+        i += 1
+    }
+    words
+}
+
+/// Compile-time `Generate` validator for `SphincsParams` checking every
+/// wire-layout, index-width, and hash-budget invariant with a located
+/// `DiagSite::Call` failure diagnostic.
+pub struct SphincsSchemeValidator<S: SphincsParams> {}
+
+impl<S: SphincsParams> Generate for SphincsSchemeValidator<S> {
+    fn generate() -> Code<Item> uses (Reflect) {
+        let heights = S::LAYER_HEIGHTS
+        let fors_bytes = byte_count(bits: S::FORS_TREES * S::FORS_HEIGHT)
+        let tree_bytes = byte_count(bits: heights[1] + heights[2])
+        let leaf_bytes = byte_count(bits: heights[0])
+
+        if S::LAYERS != 3 {
+            fail(DiagSite::Call, [b'L', b'A', b'Y', b'E', b'R', b'S', b' ', b'!', b'=', b' ', b'3'])
+        }
+        if S::Wots::N == 0 || S::Wots::N > 32 {
+            fail(DiagSite::Call, [b'b', b'a', b'd', b' ', b'N'])
+        }
+        if S::ADDRESS_LEN < 8 || S::ADDRESS_LEN > 32 || S::PREFIX < 32 {
+            fail(
+                DiagSite::Call,
+                [b'b', b'a', b'd', b' ', b'A', b'D', b'D', b'R', b'E', b'S', b'S', b'_', b'L', b'E', b'N'],
+            )
+        }
+        if S::MESSAGE_LEN == 0 {
+            fail(DiagSite::Call, [b'b', b'a', b'd', b' ', b'M', b'E', b'S', b'S', b'A', b'G', b'E'])
+        }
+        if heights[0] + heights[1] + heights[2] > 64
+            || heights[0] == 0 || heights[0] > 32
+            || heights[1] == 0 || heights[1] > 32
+            || heights[2] == 0 || heights[2] > 32
+        {
+            fail(DiagSite::Call, [b'b', b'a', b'd', b' ', b'H', b'E', b'I', b'G', b'H', b'T', b'S'])
+        }
+        if S::FORS_TREES == 0 || S::FORS_HEIGHT == 0 || S::FORS_HEIGHT > 16
+            || S::FORS_TREES > (0xffffffff >> S::FORS_HEIGHT)
+        {
+            fail(DiagSite::Call, [b'b', b'a', b'd', b' ', b'F', b'O', b'R', b'S'])
+        }
+        if tree_bytes > 8 || leaf_bytes > 4
+            || S::DIGEST_BYTES != fors_bytes + tree_bytes + leaf_bytes
+            || S::DIGEST_BYTES > 32 * S::DIGEST_CALLS || S::DIGEST_CALLS > 2
+        {
+            fail(DiagSite::Call, [b'b', b'a', b'd', b' ', b'D', b'I', b'G', b'E', b'S', b'T'])
+        }
+        if S::SIGNATURE_LEN != S::EXPECTED_SIGNATURE_LEN {
+            fail(
+                DiagSite::Call,
+                [
+                    b'S', b'I', b'G', b'N', b'A', b'T', b'U', b'R', b'E', b'_', b'L', b'E', b'N',
+                    b' ', b'm', b'i', b's', b'm', b'a', b't', b'c', b'h',
+                ],
+            )
+        }
+        if S::VERIFY_CALLS != S::EXPECTED_CALLS {
+            fail(
+                DiagSite::Call,
+                [
+                    b'V', b'E', b'R', b'I', b'F', b'Y', b'_', b'C', b'A', b'L', b'L', b'S', b' ',
+                    b'm', b'i', b's', b'm', b'a', b't', b'c', b'h',
+                ],
+            )
+        }
+        if S::VERIFY_PERMUTATIONS != S::EXPECTED_PERMUTATIONS {
+            fail(
+                DiagSite::Call,
+                [
+                    b'V', b'E', b'R', b'I', b'F', b'Y', b'_', b'P', b'E', b'R', b'M', b'S', b' ',
+                    b'm', b'i', b's', b'm', b'a', b't', b'c', b'h',
+                ],
+            )
+        }
+        quote {
+            pub(ingot) const VALIDATED: bool = true
+        }
+    }
+}
+
+pub(ingot) mod sphincs_v1_valid with (SphincsSchemeValidator<ingot::sphincs_v1::Parameters>)
+pub(ingot) mod sphincs_v2_valid with (SphincsSchemeValidator<ingot::sphincs_v2::Parameters>)
+pub(ingot) mod sphincs_160_valid with (SphincsSchemeValidator<ingot::sphincs_160::Parameters>)

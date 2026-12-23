@@ -4,6 +4,7 @@ test = "test"
 allow_paths = [".."]
 remappings = [
     "verifier-tests/=../solidity/test/",
+    "deprecated-tests/=../deprecated/solidity/test/",
     "verifier-src/=../solidity/src/",
     "verifier-ref/=../solidity/reference/",
 ]

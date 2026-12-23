@@ -315,3 +315,146 @@ fn hashsig_primitives_match_spec_preimages() {
     core::assert((fast_cursor.peek_word() >> 224) == 0xaabbccdd)
     core::assert(compact_cursor.remaining() == fast_cursor.remaining())
 }
+
+/// Test-only 3-field ABI head offset table check using `core::codec::{ByteCursor, HeadScan}`.
+fn validate_verify_bytes_head<S: core::codec::ByteSeq + Copy>(
+    _ seq: S,
+) -> core::result::Result<core::codec::CodecError, (usize, usize, usize)> {
+    let scope = seq.byte_len()
+    if scope < 96 {
+        return core::result::Result::Err(core::codec::CodecError::Truncated)
+    }
+    var cur = match core::codec::ByteCursor::subrange(seq, 0, scope) {
+        core::result::Result::Ok(c) => c,
+        core::result::Result::Err(e) => return core::result::Result::Err(e),
+    }
+    var scan = core::codec::HeadScan::new(96, scope)
+    var offs: [usize; 3] = [0; 3]
+    var i: usize = 0
+    while i < 3 {
+        let (off_u, next_cur) = match cur.read_be_u256() {
+            core::result::Result::Ok(v) => v,
+            core::result::Result::Err(e) => return core::result::Result::Err(e),
+        }
+        cur = next_cur
+        if off_u > (usize::max() as u256) {
+            cur.abort()
+            return core::result::Result::Err(core::codec::CodecError::OffsetOverflow)
+        }
+        let off: usize = off_u.downcast_truncate()
+        scan = match scan.step(off) {
+            core::result::Result::Ok(s) => s,
+            core::result::Result::Err(e) => {
+                cur.abort()
+                return core::result::Result::Err(e)
+            }
+        }
+        offs[i] = off
+        i += 1
+    }
+    cur.abort()
+    match scan.finish() {
+        core::result::Result::Ok(_) => core::result::Result::Ok((offs[0], offs[1], offs[2])),
+        core::result::Result::Err(e) => core::result::Result::Err(e),
+    }
+}
+
+struct ClobberWorkOp {}
+
+impl ingot::primitives::HMsgOp<(), ()> for ClobberWorkOp {
+    fn run(self, _ unit: ())
+        uses (work: mut WorkBuf)
+    {
+        work.write_word(offset: 0, value: 0xdeadbeef)
+    }
+}
+
+#[test]
+fn hashsig_metaprog_framing_phases_and_codec_head() {
+    // 1. Compile-time domain frame packing matches hand-shifted FIPS 205 constants bit-for-bit.
+    core::assert(
+        ingot::xmss_144::FRAME_WORD
+            == 0x001a6c65616e584d53533a6e31383a6833323a77347637325431343700000000
+    )
+    let v2_ctx: [u8; 40] = [
+        b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':', b'n', b'1', b'8',
+        b':', b'h', b'5', b'.', b'5', b'.', b'1', b'8', b':', b'k', b'1', b'6', b'a', b'1', b'0',
+        b'w', b'1', b'6', b'v', b'3', b'6', b'T', b'3', b'4', b'0',
+    ]
+    let v2_words = ingot::meta_gen::pack_domain_frame<40, 2>(v2_ctx)
+    core::assert(
+        v2_words[0] == 0x00286c65616e535048494e43533a6e31383a68352e352e31383a6b3136613130
+    )
+    core::assert(
+        v2_words[1] == 0x7731367633365433343000000000000000000000000000000000000000000000
+    )
+
+    // 2. Compile-time Generate scheme validators succeeded.
+    core::assert(ingot::meta_gen::sphincs_v1_valid::VALIDATED)
+    core::assert(ingot::meta_gen::sphincs_v2_valid::VALIDATED)
+    core::assert(ingot::meta_gen::sphincs_160_valid::VALIDATED)
+
+    // 3. Bounded chain_tail_n returns value unchanged when from >= MAX_DIGIT.
+    var chain_work = Scratch<64>::new()
+    let domain = TestDomain {}
+    let unchanged = with (WorkBuf = mut chain_work) {
+        ingot::primitives::chain_tail_n<16, 3>(from: 3, domain, chain: 0, value: SEED)
+    }
+    core::assert(unchanged == SEED)
+
+    // 4. Affine HMsgPhase -> StepPhase restores seed at offset 0 of both scratchpads.
+    var hmsg = ingot::primitives::HMsgPhase<64, 64>::new()
+    hmsg.with_hmsg(ClobberWorkOp {}, ())
+    let step = hmsg.into_step_phase(seed: SEED)
+    core::assert(step.read_work_word(offset: 0) == SEED.raw)
+    core::assert(step.read_comp_word(offset: 0) == SEED.raw)
+
+    // 5. core::codec HeadScan head-table validator accepts (0x60, 0xc0, 0x120)
+    // and rejects truncated, non-canonical first offset, unordered, and past-scope offsets.
+    var canon: [u8; 320] = [0; 320]
+    canon[31] = 0x60
+    canon[63] = 0xc0
+    canon[94] = 0x01
+    canon[95] = 0x20
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Ok((o0, o1, o2)) => {
+            core::assert(o0 == 0x60 && o1 == 0xc0 && o2 == 0x120)
+        }
+        core::result::Result::Err(_) => core::panic(),
+    }
+
+    // Non-canonical first offset (0x80 instead of 0x60) must fail with FirstOffset.
+    canon[31] = 0x80
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::FirstOffset { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Unordered offsets (0x60, 0x120, 0xc0) must fail with OffsetUnordered.
+    canon[31] = 0x60
+    canon[62] = 0x01
+    canon[63] = 0x20
+    canon[94] = 0x00
+    canon[95] = 0xc0
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::OffsetUnordered { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Past-scope offset (0x60, 0xc0, 0x200 > 320) must fail with OffsetPastScope.
+    canon[62] = 0x00
+    canon[63] = 0xc0
+    canon[94] = 0x02
+    canon[95] = 0x00
+    match validate_verify_bytes_head(canon) {
+        core::result::Result::Err(core::codec::CodecError::OffsetPastScope { .. }) => {}
+        _ => core::panic(),
+    }
+
+    // Truncated input (< 96 bytes) must fail with Truncated.
+    let short: [u8; 64] = [0; 64]
+    match validate_verify_bytes_head(short) {
+        core::result::Result::Err(core::codec::CodecError::Truncated) => {}
+        _ => core::panic(),
+    }
+}

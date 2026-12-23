@@ -4,14 +4,17 @@ pragma solidity ^0.8.24;
 import {CoreSolidity} from "./CoreSolidity.t.sol";
 import {
     VerifierVectors,
+    Sphincs160Vectors,
+    Sphincs160Eip8141Vectors
+} from "verifier-tests/VerifierVectors.sol";
+import {Xmss160Vectors} from "verifier-tests/Xmss160Vectors.sol";
+import {
     XmssVectors,
     Xmss144Vectors,
     SphincsV1Vectors,
     SphincsV2Vectors,
-    SphincsEip8141Vectors,
-    Sphincs160Vectors,
-    Sphincs160Eip8141Vectors
-} from "verifier-tests/VerifierVectors.sol";
+    SphincsEip8141Vectors
+} from "deprecated-tests/DeprecatedVerifierVectors.sol";
 
 interface Fixed32Verifier {
     function verify(bytes32 key, bytes32 message, bytes calldata signature) external view returns (bool);
@@ -22,6 +25,18 @@ interface FixedSplitWordsVerifier {
         external
         view
         returns (bool);
+}
+
+contract FeXmss160Test is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss160Verifier");
+    }
+}
+
+contract FeXmss160CompactTest is Xmss160Vectors {
+    function deployXmss160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanXmss160CompactVerifier");
+    }
 }
 
 contract FeXmssTest is XmssVectors {
@@ -513,5 +528,61 @@ contract FeSphincs160FixedTest is Sphincs160Vectors {
             item.signature
         );
         checkMovedSignature(target, nonCanonical, 20 * 20);
+    }
+}
+
+contract FeSphincsV2BalancedTest is SphincsV2Vectors {
+    function deploySphincsV2() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2BalancedBytesVerifier");
+    }
+
+    function testSphincsV2BalancedReorderedTails() public {
+        checkReorderedTails(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false));
+    }
+}
+
+contract FeSphincsV2CompactTest is SphincsV2Vectors {
+    function deploySphincsV2() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincsV2CompactBytesVerifier");
+    }
+
+    function testSphincsV2CompactReorderedTails() public {
+        checkReorderedTails(deploySphincsV2(), vector(fixtureFunctions("sphincs_v2"), 0, false));
+    }
+}
+
+contract FeSphincs160BalancedTest is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160BalancedBytesVerifier");
+    }
+
+    function testSphincs160BalancedCanonicalRejection() public {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
+        (bool ok, bytes memory ret) = target.staticcall(bytes.concat(input, hex"00"));
+        require(!ok && ret.length == 0, "balanced 160 accepted trailing byte");
+        input[172] = 0x01;
+        (ok, ret) = target.staticcall(input);
+        require(!ok && ret.length == 0, "balanced 160 accepted dirty key padding");
+    }
+}
+
+contract FeSphincs160CompactTest is Sphincs160Vectors {
+    function deploySphincs160() internal override returns (address) {
+        return CoreSolidity.deploy(vm, "fe", "LeanSphincs160CompactBytesVerifier");
+    }
+
+    function testSphincs160CompactCanonicalRejection() public {
+        address target = deploySphincs160();
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
+        // Trailing byte must revert.
+        (bool ok, bytes memory ret) = target.staticcall(bytes.concat(input, hex"00"));
+        require(!ok && ret.length == 0, "compact 160 accepted trailing byte");
+        // Dirty key padding must revert.
+        input[172] = 0x01;
+        (ok, ret) = target.staticcall(input);
+        require(!ok && ret.length == 0, "compact 160 accepted dirty key padding");
     }
 }

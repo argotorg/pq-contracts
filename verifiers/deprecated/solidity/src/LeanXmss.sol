@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pragma solidity ^0.8.24;
 
-import {Digest, Address, HashScratch, HashSigVerifier} from "./HashSig.sol";
+import {Digest, Address, HashScratch, HashSigVerifier} from "../../../solidity/src/HashSig.sol";
 
 /// @notice Little-endian 32-bit leaf index as encoded in bytes 0..4 of a leanXMSS signature.
 type LeafIndex is bytes4;

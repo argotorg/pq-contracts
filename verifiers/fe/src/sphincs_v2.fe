@@ -3,17 +3,18 @@
 
 use core::MemSpan
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
+use ingot::meta_gen::pack_domain_frame
 use ingot::primitives::{ByteSlice, Digest, Preimage, WorkBuf, WotsParams, WotsSpec}
 
 // Compile-time FIPS 205 pure domain frame:
-// 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
-// Split at 30 + 10 bytes because Fe `String<N>` holds at most 32 bytes.
-const CONTEXT_HEAD: String<30> = "leanSPHINCS:n18:h5.5.18:k16a10"
-const CONTEXT_TAIL: String<10> = "w16v36T340"
-const CONTEXT_LEN: usize = 30 + 10
-const FRAME_LEN: usize = 2 + CONTEXT_LEN
-const FRAME_FIRST: u256 = ((CONTEXT_LEN as u256) << 240) | (CONTEXT_HEAD as u256)
-const FRAME_LAST: u256 = (CONTEXT_TAIL as u256) << 176
+// 0x00 || len(CONTEXT) || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340" (42 bytes).
+const CONTEXT: [u8; 40] = [
+    b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':', b'n', b'1', b'8', b':',
+    b'h', b'5', b'.', b'5', b'.', b'1', b'8', b':', b'k', b'1', b'6', b'a', b'1', b'0', b'w', b'1',
+    b'6', b'v', b'3', b'6', b'T', b'3', b'4', b'0',
+]
+const FRAME_LEN: usize = 2 + 40
+const FRAME_WORDS: [u256; 2] = pack_domain_frame<40, 2>(CONTEXT)
 
 pub(ingot) struct Parameters {}
 
@@ -25,6 +26,7 @@ impl Parameters {
 impl SphincsParams for Parameters {
     // Newer specification §§A.1-A.3 and Scheme/Spec.lean.
     type Wots = WotsSpec<18, 4, 340, false>
+    const VALIDATED: bool = ingot::meta_gen::sphincs_v2_valid::VALIDATED
     const MESSAGE_LEN: usize = 36
     const ADDRESS_LEN: usize = 22
     const FORS_TREES: usize = 16
@@ -48,8 +50,7 @@ impl SphincsParams for Parameters {
         input.push_digest(randomizer)
         input.push_digest(seed)
         input.push_digest(root)
-        input.push_word(FRAME_FIRST, len: 32)
-        input.push_word(FRAME_LAST, len: FRAME_LEN - 32)
+        input.push_domain_frame<40, 2>(FRAME_WORDS)
         input.push_message(message, len: Self::MESSAGE_LEN)
         MessageDigest<Self> { first: input.hash(), second: 0 }
     }
