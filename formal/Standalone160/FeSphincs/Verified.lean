@@ -75,8 +75,8 @@ theorem feBytecode_verify (p : Profile) {fork σ σ₀ A I} {g : UInt256} {pk m 
         (Call.output (Tests.Spec.run (leanSphincs.Spec.verify pk m sig)))) :=
   Refines.feBytecode_verify (@runtime_refines p) hcode hcd hv hk hm hs hg
 
-/-- Both profiles have the same observable behavior, including on malformed
-    inputs. Remaining gas can differ. -/
+/-- Any two profiles agree on status and return data given sufficient gas,
+    including on malformed inputs. Remaining gas can differ. -/
 theorem profiles_agree (p q : Profile) {fork σ σ₀ A} {I J : ExecutionEnv} {g k : UInt256}
     (hi : I.code = runtime p) (hj : J.code = runtime q)
     (hcd : I.calldata = J.calldata) (hv : I.weiValue = J.weiValue)

@@ -16,6 +16,8 @@ def artifacts():
     expected = {}
     for line in (SCRIPTS.parent / "bytecode.sha256").read_text().splitlines():
         digest, filename = line.split()
+        if filename in expected:
+            raise ValueError(f"duplicate bytecode pin for {filename}")
         expected[filename] = digest
     result = {}
     for profile, suffix in PROFILES.items():
@@ -24,13 +26,16 @@ def artifacts():
             name = f"lean_sphincs_160.sonatina-{suffix}.{kind}.hex"
             data = (ARTIFACTS / name).read_bytes()
             code = bytes.fromhex(data.decode().removeprefix("0x"))
-            if data != ("0x" + code.hex()).encode() or hashlib.sha256(code).hexdigest() != expected[name]:
+            digest = hashlib.sha256(code).hexdigest()
+            if data != ("0x" + code.hex()).encode() or digest != expected.pop(name, None):
                 raise ValueError(f"unexpected encoding or bytecode in {name}")
             pair.append(code)
         creation, runtime = pair
         if creation[20:] != runtime:
             raise ValueError(f"{profile}: initcode lacks the expected runtime")
         result[profile] = pair
+    if expected:
+        raise ValueError(f"unused bytecode pins: {sorted(expected)}")
     return result
 
 
@@ -58,8 +63,6 @@ def prepare():
     if not __debug__:
         raise SystemExit("Run without -O so generator consistency checks are active")
     pairs = artifacts()
-    # Lake materializes the locked checkouts. It does not need a build yet.
-    subprocess.run(["lake", "env", "lean", "--version"], cwd=PROJECT, check=True)
     bridge.prepare()
     run("gen_gas")
     with tempfile.TemporaryDirectory(dir=PROJECT / ".lake") as tmp:

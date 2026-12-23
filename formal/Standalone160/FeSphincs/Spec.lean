@@ -24,7 +24,7 @@ theorem feCall_encode {pk m sig : Bytes}
   obtain ⟨_, h1, h2, h3⟩ := (encoded_iff (encodeCall pk m sig) hk hm hs).mp rfl
   rw [feCall, ite_eq_left ⟨rfl, canonical_encode hk hm hs⟩, h1, h2, h3]
 
-/-- A run in EquiVM may run out of gas only below the bound. Every
+/-- An EVMLean execution may run out of gas only below the bound. Every
     other run has the specified outcome and spends at most the bound. -/
 def Refines (code : ByteArray) (bound : ℕ) : Prop :=
   ∀ {fork : Ethereum.Fork} {σ σ₀ A I} {g : UInt256},

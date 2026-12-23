@@ -8,6 +8,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 PROJECT = SCRIPTS.parent / "Standalone160"
 SOURCE = PROJECT / "FeSphincs"
+PACKAGES = PROJECT / ".lake" / "packages"
+FIXED = PACKAGES / "lean-sphincs-equivm" / "LeanSphincs"
 ARTIFACTS = PROJECT.parent.parent / "verifiers" / "fe-sphincs-160" / "build"
 PROFILES = {"O2": "o2", "Os": "os", "Max": "o2-max"}
 

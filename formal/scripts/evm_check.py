@@ -6,10 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from support import PROJECT
+from support import FIXED, PACKAGES
 
-PACKAGES = PROJECT / ".lake" / "packages"
-FIXED = PACKAGES / "lean-sphincs-equivm" / "LeanSphincs"
 GEAS = PACKAGES / "leansphincs" / "evm" / "bytecode" / "leansphincs.hex"
 
 # Probe calldata = gas word, target word, then the bytes to forward.
@@ -124,10 +122,7 @@ def exercise(path, account, tmp, artifacts):
     install(b"\x00")
     overhead, _ = call(100000, b"")
     cases = []
-    source = (FIXED / "runtime.hex").read_text()
-    install(
-        bytes.fromhex("".join(s for s in source.splitlines() if not s.startswith("#")).removeprefix("0x"))
-    )
+    install((tmp / "Solidity.runtime.bin").read_bytes())
     for name, raw, data, result in known_answers():
         assert call(500000, raw)[1] == result, ("Solidity", name)
         cases.append((name, data, result))
