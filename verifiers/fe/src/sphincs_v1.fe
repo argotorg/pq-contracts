@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pre-2026-12-11 leanSPHINCS parameter set (16-byte nodes, 7,740-byte signatures).
 
-use core::MemSpan
+use core::{MemSpan, PackedBytes, WordPrefix}
+use core::abi::{ByteInput, BytesView, read_packed}
 use ingot::lean_sphincs::{self, MessageDigest, SphincsParams}
-use ingot::primitives::{ByteSlice, Digest, Preimage, SignatureInput, WorkBuf, WotsParams, WotsSpec}
+use ingot::primitives::{Preimage, SignatureInput, WorkBuf, WotsParams, WotsSpec, read_key_pair}
 
 pub(ingot) struct Parameters {}
 
@@ -34,11 +35,11 @@ impl SphincsParams for Parameters {
     }
 
     #[inline(always)]
-    fn hash_msg<M: ByteSlice>(
-        randomizer: Digest<16>,
-        seed: Digest<16>,
-        root: Digest<16>,
-        message: M,
+    fn hash_msg(
+        randomizer: WordPrefix<16>,
+        seed: WordPrefix<16>,
+        root: WordPrefix<16>,
+        message: PackedBytes<32>,
     ) -> MessageDigest<Self>
         uses (work: mut WorkBuf)
     {
@@ -46,7 +47,7 @@ impl SphincsParams for Parameters {
         input.push_digest(randomizer)
         input.push_digest(seed)
         input.push_digest(root)
-        input.push_message(message, len: Self::MESSAGE_LEN)
+        input.push_packed(message)
         // Both blocks reuse the same prefix, replacing only the BE_32 counter.
         var second = input
         input.push_word(0, len: Self::COUNTER_LEN)
@@ -60,12 +61,29 @@ pub const PUBLIC_KEY_LEN: usize = Parameters::PUBLIC_KEY_LEN
 pub const MESSAGE_LEN: usize = Parameters::MESSAGE_LEN
 pub const SIGNATURE_LEN: usize = Parameters::SIGNATURE_LEN
 
-pub(ingot) fn verify_slices<K: ByteSlice, M: ByteSlice, S: SignatureInput>(
-    public_key: K,
-    message: M,
+pub(ingot) fn verify_parts<S: SignatureInput>(
+    public_key: (WordPrefix<16>, WordPrefix<16>),
+    message: PackedBytes<32>,
     signature: S,
 ) -> bool {
     lean_sphincs::verify_unrolled<Parameters>(public_key, message, signature)
+}
+
+pub(ingot) fn verify_bytes<B: ByteInput + Copy, S: SignatureInput>(
+    public_key: BytesView<B>,
+    message: BytesView<B>,
+    signature: S,
+) -> bool {
+    if public_key.len() != PUBLIC_KEY_LEN
+        || message.len() != MESSAGE_LEN
+        || signature.len() != SIGNATURE_LEN {
+        return false
+    }
+    lean_sphincs::verify_unrolled<Parameters>(
+        public_key: read_key_pair<16>(public_key.input(), public_key.start()),
+        message: read_packed<32>(message.input(), message.start()),
+        signature,
+    )
 }
 
 pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {

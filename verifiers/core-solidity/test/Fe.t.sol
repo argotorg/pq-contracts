@@ -169,8 +169,12 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
 
 abstract contract FeSphincs160Canonical is Sphincs160Vectors {
     function testSphincs160BytesFastPath() public {
-        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
-        checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
+        address target = deploySphincs160();
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        for (uint256 i; i < SPHINCS160_CASES; ++i) {
+            Vector memory item = vector(fixtures, i, false);
+            if (item.accepted) checkFastPath(target, verifyCall(item), SPHINCS_160_GAS);
+        }
     }
 
     function expectRevertEmpty(address target, bytes memory input) internal view {
@@ -281,13 +285,19 @@ contract FeSphincs160StandaloneTest is FeSphincs160Canonical {
 
     function testSphincs160StandaloneEnvelope() public {
         address target = deploySphincs160();
-        bytes memory input = verifyCall(vector(fixtureFunctions("sphincs_160"), 0, false));
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
         (bool ok, bytes memory ret) = target.call{value: 1}(input);
         require(!ok && ret.length == 0, "unexpected payable verifier");
         input[0] ^= 0x01;
         expectRevertEmpty(target, input);
         expectRevertEmpty(target, hex"de8f50a1");
         expectRevertEmpty(target, verifyCall(Vector("", "", "", false)));
+
+        // The generic verifier returns false for this wrong length. The standalone one reverts.
+        input = reorderedTails(item);
+        input[131] = 0x27;
+        expectRevertEmpty(target, input);
     }
 }
 

@@ -512,12 +512,15 @@ abstract contract SphincsEip8141Vectors is VerifierVectors {
 }
 
 abstract contract Sphincs160Vectors is VerifierVectors {
+    uint256 internal constant SPHINCS160_CASES = 50;
+
     function deploySphincs160() internal virtual returns (address);
 
     function testSphincs160KnownAnswers() public {
         string[] memory fixtures = fixtureFunctions("sphincs_160");
-        require(fixtures.length == 52, "unexpected sphincs-160 fixture count");
-        require(replay(deploySphincs160(), fixtures, 50, false) == 16, "wrong acceptance count");
+        // The split also includes the file header and the final case selector.
+        require(fixtures.length == SPHINCS160_CASES + 2, "unexpected sphincs-160 fixture count");
+        require(replay(deploySphincs160(), fixtures, SPHINCS160_CASES, false) == 16, "wrong acceptance count");
     }
 
     function testSphincs160Mutations0() public {

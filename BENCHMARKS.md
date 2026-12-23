@@ -27,38 +27,38 @@ Gas for one accepting warm call on Osaka. Fe and Core Solidity use the variable-
 
 | Scheme | [Fe](verifiers/fe/) | [Core Solidity](verifiers/core-solidity/) (Sonatina) | Core Solidity (Yul) | [Classic Solidity](verifiers/solidity/) | Classic Solidity (SSA-CFG) | [Upstream reference](verifiers/solidity/reference/) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leanXMSS | 16,778 | 28,401 | 42,083 | 43,218 | 65,123 | |
-| leanXMSS (144-bit, EIP-8483) | 16,218 | 26,934 | 41,087 | 42,218 | | |
-| leanSPHINCS (EIP-8141) | 69,408 | 102,320 | 126,791 | 206,362 | 305,429 | 81,950 |
-| leanSPHINCS (EIP-8141 protocol verifier) | 68,994 | 88,905 | 117,625 | 204,109 | | |
-| leanSPHINCS (pre-2026-12-11) | 67,437 | 103,690 | 124,433 | 201,583 | 264,355 | |
+| leanXMSS | 16,721 | 28,401 | 42,083 | 43,218 | 65,123 | |
+| leanXMSS (144-bit, EIP-8483) | 16,155 | 26,934 | 41,087 | 42,218 | | |
+| leanSPHINCS (EIP-8141) | 69,348 | 102,320 | 126,791 | 206,362 | 305,429 | 81,950 |
+| leanSPHINCS (EIP-8141 protocol verifier) | 69,022 | 88,905 | 117,625 | 204,109 | | |
+| leanSPHINCS (pre-2026-12-11) | 67,371 | 103,690 | 124,433 | 201,583 | 264,355 | |
 
 Deployed runtime bytes
 
 | Scheme | Fe | Core Solidity (Sonatina) | Core Solidity (Yul) | Classic Solidity | Classic Solidity (SSA-CFG) | Upstream reference |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leanXMSS | 13,578 | 1,015 | 1,684 | 1,502 | 2,154 | |
-| leanXMSS (144-bit, EIP-8483) | 11,249 | 1,023 | 1,723 | 1,514 | | |
-| leanSPHINCS (EIP-8141) | 14,531 | 3,369 | 3,877 | 2,548 | 2,960 | 11,582 |
-| leanSPHINCS (EIP-8141 protocol verifier) | 13,299 | 20,450 | 3,168 | 2,311 | | |
-| leanSPHINCS (pre-2026-12-11) | 19,034 | 1,719 | 2,475 | 2,113 | 2,769 | |
+| leanXMSS | 13,524 | 1,015 | 1,684 | 1,502 | 2,154 | |
+| leanXMSS (144-bit, EIP-8483) | 11,172 | 1,023 | 1,723 | 1,514 | | |
+| leanSPHINCS (EIP-8141) | 14,370 | 3,369 | 3,877 | 2,548 | 2,960 | 11,582 |
+| leanSPHINCS (EIP-8141 protocol verifier) | 13,198 | 20,450 | 3,168 | 2,311 | | |
+| leanSPHINCS (pre-2026-12-11) | 18,534 | 1,719 | 2,475 | 2,113 | 2,769 | |
 
-Across the four valid protocol fixtures, peak gas was 68,996 for Fe, 88,905 for Core Solidity via Sonatina, 117,625 for Core Solidity via Yul and 204,172 for classic Solidity. These calls exclude deployment and the account verification frame.
+Across the four valid protocol fixtures, peak gas was 69,024 for Fe, 88,905 for Core Solidity via Sonatina, 117,625 for Core Solidity via Yul and 204,172 for classic Solidity. These calls exclude deployment and the account verification frame.
 
 The fixed-width Fe entry points take the same signatures with fixed-size key and message arguments.
 
 | Scheme | Gas | Runtime bytes |
 | --- | ---: | ---: |
-| leanXMSS | 16,532 | 13,449 |
-| leanXMSS (144-bit, EIP-8483) | 16,012 | 11,157 |
-| leanSPHINCS (EIP-8141) | 69,190 | 14,422 |
-| leanSPHINCS (pre-2026-12-11) | 67,188 | 18,906 |
+| leanXMSS | 16,511 | 13,425 |
+| leanXMSS (144-bit, EIP-8483) | 15,982 | 11,105 |
+| leanSPHINCS (EIP-8141) | 69,160 | 14,285 |
+| leanSPHINCS (pre-2026-12-11) | 67,164 | 18,455 |
 
 The `leanSPHINCS (EIP-8141)` row is the 18-byte-node scheme of `ethereum/lean-sphincs` at `e03316d` through `verify(bytes,bytes,bytes)` (36-byte public key and message, 5,646-byte signature). The `leanSPHINCS (EIP-8141 protocol verifier)` row wraps that scheme in the raw 5,746-byte `key || msg || pk || signature` contract-verifier interface (`key == keccak256(pk)`, signed message `msg || 0x00000000`, empty return on accept, revert on reject). The `leanSPHINCS (pre-2026-12-11)` row is kept for historical comparison with the earlier 16-byte-node / 7,740-byte-signature format specified by EIP-8141 before 2026-12-11 (`4ac9c0fd`).
 
 The SSA-CFG column is the same Solidity source compiled with `--experimental --via-ssa-cfg --optimize` by a development build of solc (0.9.1-develop), which is the only place that code generator exists. That build's ordinary IR pipeline gives 42,871, 202,684 and 200,611 gas for leanXMSS, pre-2026-12-11 leanSPHINCS, and EIP-8141 leanSPHINCS. Both classic Solidity columns use `--optimize-runs 1000000`; `999999999` produces the same code. At solc's default of 200 that compiler gives 42,040, 208,338 and 202,617 gas through the IR pipeline and 65,633, 264,958 and 307,837 with SSA-CFG, in 1,244, 1,764 and 1,854 bytes and 1,789, 2,299 and 2,379 bytes. The 144-bit leanXMSS profile and the EIP-8141 protocol verifier row were not built with the 0.9.1-develop SSA-CFG compiler; the upstream unrolled leanXMSS library (`ethereum/leanxmss-evm-verifier` at `b7378cb`) targets solc 0.8.38 and is not compiled in this solc 0.8.33 tree.
 
-The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). Fe used `87d11ddfd9` with Sonatina `3bad14c5b` (Fe #2179) and `-O 2` for every verifier. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`, `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
+The harness, the vectors and the commands that reproduce these figures are described in [`verifiers/README.md`](verifiers/README.md). We built the Fe verifiers above with [Fe `0035f94109`](https://github.com/argotorg/fe/commit/0035f9410935a2bbbfbcb3d827effe210a29f881) and its pinned Sonatina [`9ecbb81b05`](https://github.com/fe-lang/sonatina/commit/9ecbb81b05d096a584fad286427b870a989401d8) at `-O 2`. Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`, `-O 2` and the protocol setting above. The Yul build used solc 0.8.33 with one million optimizer runs.
 
 ### leanSPHINCS 160-bit profile
 
@@ -66,15 +66,32 @@ The [upstream 160-bit profile](https://github.com/ethereum/lean-sphincs/pull/90)
 
 | Build | Variable ABI | Fixed ABI | Protocol |
 | --- | ---: | ---: | ---: |
-| Fe | 76,489 / 14,672 | 76,137 / 15,466 | 75,971 / 14,386 |
-| Fe (standalone, canonical calldata) | 76,727 / 14,655 | | |
+| Fe | 76,432 / 14,507 | 76,107 / 15,320 | 75,971 / 14,259 |
+| [Fe standalone](verifiers/fe-sphincs-160/src/lib.fe) (`-O s`) | 77,674 / 8,554 | | |
+| Fe standalone (`-O 2`) | 76,563 / 14,350 | | |
+| Fe standalone (`-O 2 --optimize-runs max`) | 76,425 / 17,617 | | |
 | Core Solidity (Sonatina, `-O 2`) | 112,077 / 3,335 | | 110,208 / 3,205 |
 | Core Solidity (Sonatina, `SPHINCS_OPTIMIZE_RUNS=max`) | | | 102,616 / 10,647 |
 | Core Solidity (Yul) | 137,453 / 3,853 | | 128,291 / 3,140 |
 | Classic Solidity | 220,532 / 2,545 | | 219,902 / 2,303 |
 | [Upstream reference](verifiers/solidity/reference/sphincs-160/) | | 90,086 / 11,918 | |
 
-These measurements use Fe `87d11ddfd9` with Sonatina `3bad14c5b` (Fe #2179) at `-O 2` and Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs. The earlier tables retain their original compiler versions.
+We used the Fe and Sonatina revisions above with `-O 2` unless the row specifies different flags. The [standalone ingot](verifiers/README.md#standalone-leansphincs-160-in-fe) requires canonical calldata and reverts on wrong lengths. All three standalone builds passed [the 79,000-gas check](verifiers/core-solidity/test/Fe.t.sol) on all 16 accepted fixtures.
+
+Core Solidity used Solcore `74d032d3` with Sonatina `53cafc46`. The vendored reference requires solc 0.8.39, so the 160-bit tests, Classic Solidity and Yul builds use that version with one million optimizer runs.
+
+#### Standalone Fe and upstream Geas
+
+The [upstream harness](https://github.com/ethereum/lean-sphincs/blob/8cc0d76056d9a102bb08fd245d96bb08e77b3e0a/evm/test/LeanSphincs.t.sol) measures ten warm calls on Prague. Its fixtures and gas measurement code differ from the Osaka harness above. All four builds passed the same 41 tests with Forge 1.5.1 and solc 0.8.39.
+
+To reproduce the Fe rows, use a clean copy of [the upstream EVM project](https://github.com/ethereum/lean-sphincs/tree/8cc0d76056d9a102bb08fd245d96bb08e77b3e0a/evm) for each build. Copy the Fe `.bin` and `.runtime.bin` outputs into `bytecode/leansphincs_initcode.hex` and `bytecode/leansphincs.hex` respectively. In `src/LeanSphincs.sol` set `RUNTIME_CODEHASH` to the Keccak-256 hash of the deployed bytecode. Run `forge test -vv` in `evm/` with the original tests.
+
+| Build | Warm call gas | Runtime bytes |
+| --- | ---: | ---: |
+| Geas (`8cc0d76`) | 80,783–80,861 | 10,362 |
+| Fe (`-O s`) | 77,689–77,692 | 8,554 |
+| Fe (`-O 2`) | 76,578–76,581 | 14,350 |
+| Fe (`-O 2 --optimize-runs max`) | 76,440–76,443 | 17,617 |
 
 ## Public devnet admission
 

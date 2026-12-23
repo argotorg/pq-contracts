@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Standalone leanSPHINCS-160 verifier for the canonical Geas calldata layout.
+//! `verify(bytes,bytes,bytes)` takes a 40-byte key, 40-byte message and 6,772-byte signature.
+//! Malformed calls revert. A well-formed call with an invalid signature returns false.
+//!
+//! The signature contains a randomizer, 17 FORS openings, then three WOTS+C
+//! proofs, each followed by its authentication path.
+
+use core::{AsBytes, Copy, Option, PackedBytes, ScratchBuffer, WordPrefix}
+use core::abi::{Abi, AbiSize, ByteSource, BytesRef, BytesView, Cursor}
+use core::num::splat
+use std::abi::{Bytes, Sol}
+use std::evm::crypto::keccak256
+use std::evm::packed::keccak_packed
+use std::evm::{CallData, revert_empty}
+
+// Each node occupies N bytes. HEIGHTS runs from the bottom layer to the root.
+const N: usize = 20
+const MESSAGE_LEN: usize = 40
+const FORS_TREES: usize = 17
+const FORS_HEIGHT: usize = 10
+const LAYERS: usize = 3
+const HEIGHTS: [usize; LAYERS] = [5, 5, 20]
+const CHAINS: usize = 2 * N
+const CHAIN_END: usize = 15
+const DIGIT_SUM: usize = 375
+const COUNTER_LEN: usize = 4
+
+// One FORS opening holds a secret and its path. A WOTS proof excludes its path.
+const OPENING_LEN: usize = (1 + FORS_HEIGHT) * N
+const WOTS_LEN: usize = COUNTER_LEN + CHAINS * N
+const FORS_LEN: usize = FORS_TREES * OPENING_LEN
+const PATHS_LEN: usize = (HEIGHTS[0] + HEIGHTS[1] + HEIGHTS[2]) * N
+const SIG_LEN: usize = N + FORS_LEN + LAYERS * WOTS_LEN + PATHS_LEN
+
+// Tree and WOTS hashes start with the public seed and compressed address.
+const ADDRESS_LEN: usize = 22
+const ADDRESS_BITS: u256 = (ADDRESS_LEN * 8) as u256
+const PREFIX: usize = N + ADDRESS_LEN
+// WOTS changes only the last byte of each of the two final address words.
+const CHAIN_OFFSET: usize = PREFIX - 5
+const STEP_OFFSET: usize = PREFIX - 1
+const NODE_WORD_OFFSET: usize = PREFIX - 32
+
+// H_msg includes the 20-byte frame 0x00 || 0x12 || context.
+const FRAME: PackedBytes<20> = (0 as u8, 18 as u8, "leanSPHINCS:160-v1").as_bytes()
+
+// Reuse the roots buffer for chain inputs and endpoints.
+const CHAIN_INPUT: usize = PREFIX + (32 - N)
+
+// Use the first N bytes for node hashing and comparison. H_msg stays 256 bits.
+type Hash = WordPrefix<N>
+type Input = Cursor<CallData>
+type Work = ScratchBuffer<{ PREFIX + 2 * N }>
+type Roots = ScratchBuffer<{ CHAIN_INPUT + CHAINS * N }>
+
+pub msg VerifyBytes {
+    #[selector = sol("verify(bytes,bytes,bytes)")]
+    Verify { key: Bytes, message: Bytes, signature: Bytes } -> bool,
+}
+
+const HEAD_END: u256 = Sol::SELECTOR_SIZE + VerifyBytes::Verify::HEAD_SIZE
+
+pub contract LeanSphincs160Standalone {
+    recv VerifyBytes {
+        Verify { ref key, ref message, ref signature } -> bool {
+            let key_end = canonical_end(key, HEAD_END, len: 2 * N)
+            let message_end = canonical_end(message, key_end, len: MESSAGE_LEN)
+            if canonical_end(signature, message_end, len: SIG_LEN) != CallData::new().len() {
+                revert_empty()
+            }
+
+            PublicKey::read(key).verify(message.view(), signature.cursor())
+        }
+    }
+}
+
+/// Require the next ABI tail at this offset, with its exact length and zero padding.
+#[inline(always)]
+fn canonical_end(_ view: ref BytesRef<CallData>, _ offset: u256, len: usize) -> u256 {
+    if view.len() != len || view.start() != offset + 32 || !view.padding_is_zero() {
+        revert_empty()
+    }
+    view.padded_end()
+}
+
+struct PublicKey { seed: Hash, root: Hash }
+impl Copy for PublicKey {}
+
+impl PublicKey {
+    fn read(_ bytes: ref BytesRef<CallData>) -> Self {
+        var key = bytes.cursor()
+        Self { seed: key.take<N>(), root: key.take<N>() }
+    }
+
+    fn digest(self, randomizer: Hash, message: BytesView<CallData>) -> Digest {
+        let hash = keccak_packed((randomizer, self.seed, self.root, FRAME, message))
+        Digest { bytes: hash.as_bytes() }
+    }
+
+    fn verify(self, _ message: BytesView<CallData>, _ sig: Input) -> bool {
+        match self.root_from_sig(message, sig) {
+            Option::Some(root) => root == self.root,
+            Option::None => false,
+        }
+    }
+
+    /// Recover the root in wire order. A bad WOTS digit sum stops recovery.
+    fn root_from_sig(self, message: BytesView<CallData>, var sig: own Input) -> Option<Hash> {
+        let randomizer = sig.take<N>()
+        let digest = self.digest(randomizer, message)
+
+        let (var work, var roots) = scratch(self.seed)
+        with (Work = mut work, Roots = mut roots) {
+            var at = digest.bottom(self.seed)
+            var root = fors_pk_from_sig(at, digest, sig: mut sig)
+
+            // WOTS signs the previous root. Its public key is the next leaf.
+            #[unroll]
+            for (layer, height) in HEIGHTS.enumerate() {
+                if layer > 0 {
+                    at = at.next_layer(height)
+                }
+
+                let proof = WotsProof::take(mut sig)
+                let leaf = wots_pk_from_sig(at, message: root, proof)?
+                let tree = at.node_hasher(TREE)
+                root = tree.climb(leaf, index: at.leaf as usize, path: mut sig, height)
+            }
+            Option::Some(root)
+        }
+    }
+}
+
+fn fors_pk_from_sig(at: Position, digest: Digest, sig: mut Input) -> Hash
+uses (work: mut Work, roots: mut Roots)
+{
+    let tree = at.node_hasher(FORS_TREE)
+    roots.write_word(offset: N, value: at.address(FORS_ROOTS))
+    #[unroll]
+    for i in 0 .. FORS_TREES {
+        let index = digest.fors_index(i)
+        let secret = sig.take<N>()
+        let leaf = tree.fors_leaf(index, secret)
+        let root = tree.climb(leaf, index, path: mut sig, height: FORS_HEIGHT)
+        roots.write_prefix(offset: PREFIX + i * N, value: root)
+    }
+    hash_nodes(roots, FORS_TREES)
+}
+
+/// Only the height and index change as we climb. The first ten seed bytes
+/// stay in Work. This word holds the remaining ten and the compressed
+/// address with its height and index cleared.
+struct NodeHasher { word: u256 }
+impl Copy for NodeHasher {}
+
+impl NodeHasher {
+    fn fors_leaf(self, _ index: usize, _ secret: Hash) -> Hash
+    uses (work: mut Work)
+    {
+        self.write_address(height: 0, index)
+        work.write_prefix(offset: PREFIX, value: secret)
+        hash_nodes(work, 1)
+    }
+
+    /// Fold a leaf and its siblings into a root. In FORS, the high bits
+    /// of the index identify the tree and stay in the parent addresses.
+    #[inline(always)]
+    fn climb(self, leaf: Hash, var index: own usize, path: mut Input, height: usize) -> Hash
+    uses (work: mut Work)
+    {
+        var node = leaf
+        #[unroll]
+        for level in 1 .. (height + 1) {
+            write_children(node, index, path: mut path)
+            index >>= 1
+            self.write_address(height: level, index)
+            node = hash_nodes(work, 2)
+        }
+        node
+    }
+
+    #[inline(always)]
+    fn write_address(self, height: usize, index: usize) uses (work: mut Work) {
+        let address = self.word | ((height as u256) << 32) | (index as u256)
+        work.write_word(offset: NODE_WORD_OFFSET, value: address)
+    }
+}
+
+/// A four-byte counter followed by forty chain inputs. The receiver checks
+/// the full signature length. Each accessor computes its offset from start.
+struct WotsProof { start: Input }
+impl Copy for WotsProof {}
+
+impl WotsProof {
+    /// Advance the signature cursor to the authentication path.
+    fn take(_ sig: mut Input) -> Self {
+        let start = sig
+        sig.skip(WOTS_LEN)
+        Self { start }
+    }
+
+    fn counter(self) -> WordPrefix<COUNTER_LEN> {
+        WordPrefix::from_word(self.start.peek())
+    }
+
+    /// Reject an invalid digit sum before copying the chain inputs.
+    fn digits(self, at: Position, message: Hash) -> Option<Digits>
+    uses (work: mut Work)
+    {
+        work.write_word(offset: N, value: at.address(ENCODING))
+        work.write_prefix(offset: PREFIX, value: message)
+        work.write_prefix(offset: PREFIX + N, value: self.counter())
+        let hash = keccak256(work.head(PREFIX + N + COUNTER_LEN))
+        Digits::decode(hash)
+    }
+
+    fn stage_chains(self) uses (roots: mut Roots) {
+        // Read chains in order. The 32 - N byte gap lets each full-word
+        // endpoint store end exactly where the next unread input starts.
+        var chains = self.start
+        chains.skip(COUNTER_LEN)
+        copy_next(
+            mut chains,
+            into: mut roots,
+            offset: CHAIN_INPUT,
+            len: CHAINS * N,
+        )
+    }
+}
+
+fn wots_pk_from_sig(at: Position, message: Hash, proof: WotsProof) -> Option<Hash>
+uses (work: mut Work, roots: mut Roots)
+{
+    let digits = proof.digits(at, message)?
+
+    roots.write_word(offset: N, value: at.address(WOTS_PK))
+    work.write_word(offset: N, value: at.address(CHAIN))
+
+    proof.stage_chains()
+
+    #[unroll]
+    for i in 0 .. CHAINS {
+        let value = chain_input(roots, i)
+        let end = chain(i, value, start: digits.at(i))
+        roots.write_prefix(offset: PREFIX + i * N, value: end)
+    }
+    Option::Some(hash_nodes(roots, CHAINS))
+}
+
+fn chain_input(_ roots: ref Roots, _ i: usize) -> Hash {
+    // The final load extends into scratch slack. Only its first N bytes count.
+    Hash::from_word(roots.read_word(CHAIN_INPUT + i * N))
+}
+
+fn chain(_ i: usize, _ initial: Hash, start: usize) -> Hash
+uses (work: mut Work)
+{
+    work.write_byte(offset: CHAIN_OFFSET, value: i.downcast_truncate())
+    var value = initial
+    #[unroll]
+    for step in start .. CHAIN_END {
+        work.write_byte(offset: STEP_OFFSET, value: step.downcast_truncate())
+        work.write_prefix(offset: PREFIX, value)
+        value = hash_nodes(work, 1)
+    }
+    value
+}
+
+/// The forty base-16 digits, one high and one low nibble per digest byte.
+struct Digits { hi: u256, lo: u256 }
+impl Copy for Digits {}
+
+const NIBBLES: u256 = Hash::from_word(splat(0x0f as u8)).to_uint()
+const BYTE_PAIRS: u256 = Hash::from_word(splat(0x00ff as u16)).to_uint()
+
+impl Digits {
+    fn decode(_ hash: u256) -> Option<Self> {
+        let raw = Hash::from_word(hash).to_uint()
+        let hi = (raw >> 4) & NIBBLES
+        let lo = raw & NIBBLES
+        let digits = Self { hi, lo }
+        if digits.sum() != DIGIT_SUM as u256 {
+            return Option::None
+        }
+        Option::Some(digits)
+    }
+
+    fn sum(self) -> u256 {
+        // Four digits sum to at most 60, so these lanes cannot carry.
+        // Since 2^16 = 1 mod 65535, the remainder sums the 16-bit lanes.
+        let bytes = self.hi + self.lo
+        let pairs = (bytes + (bytes >> 8)) & BYTE_PAIRS
+        pairs % 0xffff
+    }
+
+    fn at(self, _ i: usize) -> usize {
+        let lane = if i % 2 == 0 { self.hi } else { self.lo }
+        let shift = (N - 1 - i / 2) * 8
+        ((lane >> (shift as u256)) & 0xff).downcast_truncate()
+    }
+}
+
+// H_msg uses the first 170 bits of bytes 0..22, the low 25 bits of bytes
+// 22..26 and the low five bits of byte 26. The final five bytes are unused.
+const TREE_BITS: usize = HEIGHTS[1] + HEIGHTS[2]
+const LEAF_BITS: usize = HEIGHTS[0]
+const TREE_OFFSET: usize = 26 * 8 - TREE_BITS
+const LEAF_OFFSET: usize = 27 * 8 - LEAF_BITS
+
+struct Digest { bytes: PackedBytes<32> }
+impl Copy for Digest {}
+
+impl Digest {
+    /// The first 170 digest bits give seventeen 10-bit indices, MSB first.
+    /// Prefix each local index with its tree number for the global FORS address.
+    fn fors_index(self, _ tree: usize) -> usize {
+        let local: usize = self
+            .bytes
+            .bits(offset: tree * FORS_HEIGHT, width: FORS_HEIGHT)
+            .downcast_truncate()
+        (tree << FORS_HEIGHT) | local
+    }
+
+    fn bottom(self, _ seed: Hash) -> Position {
+        let tree: u32 = self.bytes.bits(offset: TREE_OFFSET, width: TREE_BITS).downcast_truncate()
+        let leaf: u32 = self.bytes.bits(offset: LEAF_OFFSET, width: LEAF_BITS).downcast_truncate()
+        Position { seed, layer: 0, tree, leaf }
+    }
+}
+
+// Domain tags in the compressed address.
+const CHAIN: u8 = 0
+const WOTS_PK: u8 = 1
+const TREE: u8 = 2
+const FORS_TREE: u8 = 3
+const FORS_ROOTS: u8 = 4
+const ENCODING: u8 = 7
+
+struct Position { seed: Hash, layer: u8, tree: u32, leaf: u32 }
+impl Copy for Position {}
+
+impl Position {
+    // This layer's tree number selects a leaf and tree in the layer above.
+    // Split using the height of the layer we are entering.
+    fn next_layer(self, height: usize) -> Self {
+        let layer = self.layer + 1
+        let height: u32 = height.downcast_truncate()
+        Self {
+            seed: self.seed,
+            layer,
+            tree: self.tree >> height,
+            leaf: self.tree & ((1 << height) - 1),
+        }
+    }
+
+    // TREE uses keypair zero. The two trailing fields are reserved for
+    // (height, index) in a tree or (chain, step) in a WOTS chain.
+    fn address(self, _ tag: u8) -> u256 {
+        let keypair: u32 = if tag == TREE { 0 } else { self.leaf }
+        let fields = (self.layer, self.tree as u64, tag, keypair, 0 as u32, 0 as u32)
+        let bytes: PackedBytes<ADDRESS_LEN> = fields.as_bytes()
+        bytes.word(0)
+    }
+
+    fn node_hasher(self, _ tag: u8) -> NodeHasher {
+        let word = (self.seed.to_uint() << ADDRESS_BITS)
+            | (self.address(tag) >> (256 - ADDRESS_BITS))
+        NodeHasher { word }
+    }
+}
+
+fn scratch(_ seed: Hash) -> (Work, Roots) {
+    // Work holds a node preimage. Roots collects FORS roots or WOTS endpoints.
+    // The seed stays in place. Each caller fills the rest of the hashed prefix.
+    let (var work, var roots) = unsafe {
+        (Work::uninit(), Roots::uninit())
+    }
+    work.write_prefix(offset: 0, value: seed)
+    roots.write_prefix(offset: 0, value: seed)
+    (work, roots)
+}
+
+#[inline(always)]
+fn write_children(_ node: Hash, index: usize, path: mut Input)
+uses (work: mut Work)
+{
+    // An odd index puts the node on the right. Write the sibling last
+    // because a full-word store on the left overlaps the right child.
+    let side = (index & 1) * N
+    work.write_prefix(offset: PREFIX + side, value: node)
+    copy_next(
+        mut path,
+        into: mut work,
+        offset: PREFIX + N - side,
+        len: N,
+    )
+}
+
+/// Hash seed || address || nodes. Exclude the slack after the last node.
+#[inline(always)]
+fn hash_nodes<const CAP: usize>(_ buffer: ref ScratchBuffer<CAP>, _ count: usize) -> Hash {
+    Hash::from_word(keccak256(buffer.head(PREFIX + count * N)))
+}
+
+// The receiver checked SIG_LEN. This copies one sibling or the chain inputs
+// after the counter in a WOTS proof.
+#[inline(always)]
+fn copy_next<const CAP: usize>(
+    _ src: mut Input,
+    into: mut ScratchBuffer<CAP>,
+    offset: usize,
+    len: usize,
+) {
+    let dest = mut into.head(CAP).slice(offset, len)
+    unsafe {
+        src.copy_next_unchecked(dest: dest.ptr(), len: dest.len())
+    }
+}
+
+#[test]
+fn sphincs_160_standalone_node_preimage() {
+    // A FORS parent with distinct seed and child bytes. The low 12 bytes of
+    // each word are deliberately nonzero and must stay out of the hash.
+    let seed = Hash::from_word(
+        0x000102030405060708090a0b0c0d0e0f10111213ffffffffffffffffffffffff,
+    )
+    let left = Hash::from_word(
+        0x1415161718191a1b1c1d1e1f2021222324252627ffffffffffffffffffffffff,
+    )
+    let right = Hash::from_word(
+        0x28292a2b2c2d2e2f303132333435363738393a3bffffffffffffffffffffffff,
+    )
+    let at = Position { seed, layer: 0, tree: 7, leaf: 2 }
+    let (var work, _) = scratch(seed)
+    work.write_prefix(offset: PREFIX, value: left)
+    work.write_prefix(offset: PREFIX + N, value: right)
+    with (Work = mut work) {
+        at.node_hasher(FORS_TREE).write_address(height: 3, index: 9)
+    }
+    // Assemble the same input independently by field width.
+    let address = (0 as u8, 7 as u64, 3 as u8, 2 as u32, 3 as u32, 9 as u32)
+    let expected = keccak_packed((seed, address, left, right))
+    core::assert(hash_nodes(work, 2) == Hash::from_word(expected))
+}
+
+#[test]
+fn sphincs_160_standalone_chain_staging() {
+    // A full-word endpoint write must preserve all unread chain inputs.
+    var roots = Roots::zeroed()
+    for i in 0 .. CHAINS {
+        let marker = Hash::from_word(splat<u8>(i.downcast_truncate()))
+        roots.write_prefix(offset: CHAIN_INPUT + i * N, value: marker)
+    }
+    for i in 0 .. CHAINS {
+        let input = chain_input(roots, i)
+        core::assert(input == Hash::from_word(splat<u8>(i.downcast_truncate())))
+        let endpoint = Hash::from_word(!(0 as u256))
+        roots.write_prefix(offset: PREFIX + i * N, value: endpoint)
+    }
+}
+
+#[test]
+fn sphincs_160_standalone_digits() {
+    // 24 leading fifteens, then 1 + 14. The trailing 96 bits are slack.
+    let hash: u256 = (0xffffffffffffffffffffffff1e << 152) | 0xffff
+    let digits = Digits::decode(hash).unwrap()
+    core::assert(digits.sum() == DIGIT_SUM as u256)
+    for i in 0 .. CHAINS {
+        let expected: usize = ((hash >> ((252 - i * 4) as u256)) & 15).downcast_truncate()
+        core::assert(digits.at(i) == expected)
+    }
+    core::assert(Digits::decode(hash - (1 << 152)).is_none())
+    core::assert(Digits::decode(hash + (1 << 152)).is_none())
+}
+
+#[test]
+fn sphincs_160_standalone_digit_sum_matches_nibbles() {
+    // Exercise every nibble value. The low 96 bits do not contribute.
+    let valid: u256 = (0xf123456789abcdef0123456789abcdefffffffff << 96) | 0xffff
+    for hash in [valid, valid - (1 << 96), 0, !(0 as u256)] {
+        var sum: u256 = 0
+        for i in 0 .. CHAINS {
+            sum += (hash >> ((252 - i * 4) as u256)) & 15
+        }
+        match Digits::decode(hash) {
+            Option::Some(digits) => {
+                core::assert(sum == DIGIT_SUM as u256)
+                core::assert(digits.sum() == sum)
+            },
+            Option::None => core::assert(sum != DIGIT_SUM as u256),
+        }
+    }
+}
+
+#[test]
+fn sphincs_160_standalone_positions() {
+    // Set the remaining digest bits, including padding around each field.
+    let tree: u256 = (0xabcde << 5) | 17
+    let padding: u256 = !((0x1ffffff << 48) | (31 << 40))
+    let digest = Digest { bytes: (padding | (tree << 48) | (3 << 40)).as_bytes() }
+    let bottom = digest.bottom(Hash::from_word(0))
+    let middle = bottom.next_layer(height: HEIGHTS[1])
+    let top = middle.next_layer(height: HEIGHTS[2])
+    core::assert(bottom.layer == 0 && middle.layer == 1 && top.layer == 2)
+    core::assert(bottom.tree == ((0xabcde << 5) | 17) && bottom.leaf == 3)
+    core::assert(middle.tree == 0xabcde && middle.leaf == 17)
+    core::assert(top.leaf == 0xabcde && top.tree == 0)
+}
+
+#[test]
+fn sphincs_160_standalone_message_frame_and_fors_indices() {
+    core::assert(
+        FRAME.word(0) == (0x00126c65616e535048494e43533a3136302d7631 << 96),
+    )
+    // The final FORS index ends partway through a byte with nonzero padding.
+    let digest: u256 = 0xaa80000000000000000000000000000000000000557fff579bd2edffffffffff
+    let fields = Digest { bytes: digest.as_bytes() }
+    core::assert(fields.fors_index(0) == 0x2aa)
+    core::assert(fields.fors_index(16) == 0x4155)
+}
+
+#[test]
+fn sphincs_160_standalone_all_fors_indices() {
+    // Ten-bit fields 0 through 16, packed MSB first, then all ones.
+    // Their complements exercise the high bits at every byte alignment.
+    let word: u256 = 0x00001008030100501807020090280b0300d0380f043fffffffffffffffffffff
+    let ascending = Digest { bytes: word.as_bytes() }
+    let descending = Digest { bytes: (!word).as_bytes() }
+    for tree in 0 .. FORS_TREES {
+        let base = tree << FORS_HEIGHT
+        core::assert(ascending.fors_index(tree) == (base | tree))
+        core::assert(descending.fors_index(tree) == (base | (0x3ff - tree)))
+    }
+}
+
+#[test]
+fn sphincs_160_standalone_tree_addresses_ignore_the_keypair() {
+    let seed = Hash::from_word(!(0 as u256))
+    let left = Position { seed, layer: 1, tree: 7, leaf: 2 }
+    let right = Position { seed, layer: 1, tree: 7, leaf: 3 }
+    core::assert(left.address(CHAIN) != right.address(CHAIN))
+    core::assert(
+        left.node_hasher(TREE).word == right.node_hasher(TREE).word,
+    )
+    core::assert((left.node_hasher(TREE).word & 0xffffffffffffffff) == 0)
+}
