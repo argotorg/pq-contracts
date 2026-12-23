@@ -14,7 +14,15 @@ Encode `verify(bytes,bytes,bytes)` with `abi.encodeCall`. The 40-byte public key
 
 `PublicKey::root_from_sig` consumes the signature in wire order. The randomizer, public key, frame and message determine the 17 FORS indices and the starting tree and leaf. The FORS public key is the first WOTS+C message. Each WOTS+C public key becomes a leaf whose authentication path yields the next root. The three paths have 5, 5 and 20 nodes from bottom to top.
 
-Run from the repository root with the [benchmarked Fe revision](../BENCHMARKS.md#leansphincs-160-bit-profile). Use `-O s` for the smallest runtime, `-O 2` for lower execution gas or `-O 2 --optimize-runs max` for the lowest gas we measured.
+The [benchmarked Fe revision](../BENCHMARKS.md#leansphincs-160-bit-profile) produced these `0x`-prefixed hex files. Deploy the creation code and compare the installed code with the corresponding runtime.
+
+| Fe flags | Creation bytes | Runtime bytes |
+| --- | ---: | ---: |
+| `-O s` | [8,574](fe-sphincs-160/build/lean_sphincs_160.sonatina-os.creation.hex) | [8,554](fe-sphincs-160/build/lean_sphincs_160.sonatina-os.runtime.hex) |
+| `-O 2` | [14,370](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2.creation.hex) | [14,350](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2.runtime.hex) |
+| `-O 2 --optimize-runs max` | [17,637](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2-max.creation.hex) | [17,617](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2-max.runtime.hex) |
+
+Run from the repository root. To reproduce a different row, replace `-O s` in the build command with that row’s flags. Fe emits the same hex without the `0x` prefix.
 
 ```sh
 ingot=verifiers/fe-sphincs-160
