@@ -1,0 +1,27 @@
+name: Standalone Fe bytecode
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - "verifiers/fe-sphincs-160/build/**"
+      - ".github/workflows/fe-bytecode.yml"
+  pull_request:
+    paths:
+      - "formal/**"
+      - "verifiers/fe-sphincs-160/build/**"
+      - ".github/workflows/fe-bytecode.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  artifacts:
+    name: Check the six bytecode pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 formal/scripts/check.py --artifacts-only

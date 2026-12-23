@@ -22,6 +22,8 @@ The [benchmarked Fe revision](../BENCHMARKS.md#leansphincs-160-bit-profile) prod
 | `-O 2` | [14,370](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2.creation.hex) | [14,350](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2.runtime.hex) |
 | `-O 2 --optimize-runs max` | [17,637](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2-max.creation.hex) | [17,617](fe-sphincs-160/build/lean_sphincs_160.sonatina-o2-max.runtime.hex) |
 
+The [Lean bytecode proof](../formal/README.md) checks each constructor and proves that all three runtimes return the result of the Ethereum Lean specification on well-formed calls. It also covers malformed calldata, nonzero value and execution gas bounds.
+
 Run from the repository root. To reproduce a different row, replace `-O s` in the build command with that row’s flags. Fe emits the same hex without the `0x` prefix.
 
 ```sh

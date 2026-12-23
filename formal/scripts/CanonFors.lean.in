@@ -1,0 +1,81 @@
+import FeSphincs.Digest
+import @ns@.Wots
+@imports@
+/-! # From the three canonical calldata pointers to the first WOTS call -/
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+
+namespace @ns@
+open LeanSphincs leanSphincs leanSphincs.Spec Blocks
+
+set_option maxRecDepth 100000
+
+abbrev bodyPC : ℕ := @start@
+abbrev forsGas : ℕ := @gas@
+abbrev return₀ : ℕ := @rpc@
+
+set_option maxHeartbeats 650000 in
+theorem canonFors {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem rdata : ByteArray}
+    {σ : AccountMap} {C : ℕ} {Pb Rb msg sig : Bytes} (h : Inputs ee.calldata Pb Rb msg sig)
+    (r : RP fork feBytecode ee g s0 (UInt256.ofNat bodyPC)
+      [UInt256.ofNat 324, UInt256.ofNat 228, UInt256.ofNat 132] mem rdata σ C) :
+    let d := dg Pb Rb msg sig
+    ∃ v t l ts pb m', RP fork feBytecode ee g s0 (UInt256.ofNat wotsPC)
+      [⟨0⟩, t, l, v, UInt256.ofNat 4084, UInt256.ofNat return₀, pb, t, ts, readW ee.calldata 152, l]
+      m' rdata σ (C + forsGas) ∧
+      d.1 < 2 ^ 30 ∧ t.toNat = d.1 / 32 ∧ l.toNat = d.1 % 32 ∧ ts.toNat = d.1 / 32 * 2 ^ 184 ∧
+      PBase pb (Pb.take 20) ∧ memHas m' 0 (Pb.take 20) ∧ memHas m' 128 (Pb.take 20) ∧
+      wrep v (Pure.forsPkFromSigP (Pb.take 20) (d.1 / 32) (d.1 % 32) d.2 ((sig.drop 20).take 3740)) := by
+  have hPm : (Pb.take 20).length = 20 := by simp [h.hP.1]
+  have hs := h.hsl
+  have hsz := h.size
+  have rd₀ := fe_block_@start@ (by decide) r
+  have rd : RP fork feBytecode ee g s0 (UInt256.ofNat @words@)
+      [firstHash ee.calldata mem, readW ee.calldata 152, readW ee.calldata 132]
+      (firstMem ee.calldata mem) rdata σ (C + @digGas@) := by
+    simp only [fe_block_@start@_stack, fe_block_@start@_memory, firstHash, firstMem, readW,
+      show (UInt256.ofNat 1024).toNat = 1024 from rfl, show (UInt256.ofNat 1044).toNat = 1044 from rfl,
+      show (UInt256.ofNat 1064).toNat = 1064 from rfl, show (UInt256.ofNat 1084).toNat = 1084 from rfl,
+      show (UInt256.ofNat 1104).toNat = 1104 from rfl, show (UInt256.ofNat 40).toNat = 40 from rfl,
+      show (UInt256.ofNat 152).toNat = 152 from rfl, show (UInt256.ofNat 132).toNat = 132 from rfl,
+      show (UInt256.ofNat 228).toNat = 228 from rfl, show (UInt256.ofNat 324).toNat = 324 from rfl] at rd₀ ⊢
+    exact rd₀
+  rw [firstHash_spec mem h]
+  dsimp only
+  generalize firstHash ee.calldata mem = D at rd ⊢
+  generalize firstMem ee.calldata mem = m1 at rd
+  let Pw := readW ee.calldata 132
+  let Rw := readW ee.calldata 152
+  let P := Pb.take 20
+  let sg := (sig.drop 20).take 3740
+  have ctx : FCtx ee.calldata P sg (idxOf D / 32) (idxOf D % 32) D (forsBase Pw D) SLW
+      (adrs 0 (idxOf D / 32) FORS_ROOTS (idxOf D % 32)) :=
+    ⟨hPm, by simp [sg, hs], memHas_take (memHas_drop h.hsig 20 (by omega)) _, by omega,
+      by omega, forsBase_ok h.hP D, by decide +kernel, adrs_length _ _ _ _ _ _⟩
+  have rwords := fe_block_@words@ (by decide) rd
+  have r : RP fork feBytecode ee g s0 (UInt256.ofNat @leaf@)
+      [forsBase Pw D, bottomTS D, pbW Pw, bottomTree D, D, Rw, bottomLeaf D]
+      (rootsMem Pw D m1) rdata σ (C + @digGas@ + @wordsGas@) :=
+    rwords
+  have r := fe_block_@leaf@ (by norm_num) r
+  obtain ⟨v, m, r, i⟩ := leaf_step ctx 0 (by omega) (rootsMem_ok h.hP D m1 sg) r (by rfl)
+    (adrw0 ctx 0 (by omega) (ix0 D 0 246 (by omega) (by norm_num)) (.inl rfl))
+@trees@
+  obtain ⟨hm0, hmb⟩ := store_mem ctx (c := 16) (n := 490) (by omega) (by norm_num) i
+  have hkey := kec_wrep (a := UInt256.ofNat 128) (n := UInt256.ofNat 382) hmb (by
+    unfold fbuf
+    rw [List.length_append, List.length_append, hPm, adrs_length, flat_length ctx.hl 17 le_rfl]; rfl)
+  have h128 : memHas (v.toByteArray.write 0 m (UInt256.ofNat 490).toNat 32) 128 P := by
+    unfold fbuf at hmb
+    rw [List.append_assoc] at hmb
+    exact (memHas_append.mp hmb).1
+  have r := fe_block_@roots@ (by norm_num) r
+  have r := fe_block_@call@ (by decide) r
+  refine ⟨_, _, _, _, _, _, r.cost (by unfold forsGas; omega), idxOf_lt D, bottomTree_nat D, bottomLeaf_nat D,
+    bottomTS_nat D, pbW_ok h.hP, hm0, h128, ?_⟩
+  change wrep _ (Pure.forsPkFromSigP P (idxOf D / 32) (idxOf D % 32)
+    ((List.range 17).map fun c ↦ D.toNat / 2 ^ (246 - 10 * c) % 1024) sg)
+  rw [forsPk_eq _ _ _ _ _ ctx.hl, thP_eq]
+  exact hkey
+
+end @ns@

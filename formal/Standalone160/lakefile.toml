@@ -1,0 +1,26 @@
+name = "FeSphincsStandalone160"
+version = "0.1.0"
+defaultTargets = ["FeSphincs"]
+
+# The kernel check of a bytecode file recurses once per byte.
+[[lean_lib]]
+name = "FeSphincs"
+globs = ["FeSphincs.+"]
+weakLeanArgs = ["--tstack=65536"]
+
+[[require]]
+name = "EquiVM"
+git = "https://github.com/lefterislazar/EquiVM"
+rev = "a7f9f5aabe0d028b495effa6375c9fb3cab458f0"
+
+# Prove against the official specification directly.
+[[require]]
+name = "leansphincs"
+git = "https://github.com/ethereum/lean-sphincs"
+rev = "f563f22fd4c0b08921627a74915a1b9e7422285d"
+subDir = "formal"
+
+[[require]]
+name = "lean-sphincs-equivm"
+git = "https://github.com/lefterislazar/lean-sphincs-equivm"
+rev = "7c14df18494d190fd037ac3db379dadd9544af68"

@@ -1,0 +1,7 @@
+.lake/
+__pycache__/
+# Derived from the locked upstream sources and the six hex files.
+Standalone160/FeSphincs/Gas.lean
+Standalone160/FeSphincs/O2/
+Standalone160/FeSphincs/Os/
+Standalone160/FeSphincs/Max/

@@ -1,0 +1,105 @@
+import @ns@.Layers
+
+/-! # Composition of FORS and the three hypertree layers
+
+The input signature has 20 + 3740 + 904 + 904 + 1204 bytes. The first
+804 bytes of each layer are its counter and WOTS proof. An invalid
+digit sum returns false without consuming the remaining layers.
+-/
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+namespace @ns@
+open LeanSphincs leanSphincs leanSphincs.Spec
+
+set_option maxRecDepth 100000
+
+theorem pos0 (i : ℕ) : position i 0 = (i / 32, i % 32) := by
+  simp only [position, LAYERS]; norm_num
+
+theorem pos1 (i : ℕ) : position i 1 = (i / 1024, i / 32 % 32) := by
+  simp only [position, LAYERS]; norm_num; omega
+
+theorem pos2 (i : ℕ) (h : i < 2 ^ 30) : position i 2 = (0, i / 1024) := by
+  simp only [position, LAYERS]; norm_num; omega
+
+theorem layer_none {P M sg : Bytes} {i layer t l : ℕ} (hp : position i layer = (t, l))
+    (h : Pure.wotsPkFromSigP P layer t l M (sg.take 804) = none) : Pure.verifyLayerP P i layer M sg = none := by
+  simp [Pure.verifyLayerP, hp, show 4 + V * Spec.N = 804 from rfl, h]
+
+theorem layer_some {P M sg pk : Bytes} {i layer t l : ℕ} (hp : position i layer = (t, l))
+    (h : Pure.wotsPkFromSigP P layer t l M (sg.take 804) = some pk) :
+    Pure.verifyLayerP P i layer M sg = some (Pure.climbP (Pure.treeNodeP P layer t) pk l (chunks (sg.drop 804) Spec.N)) := by
+  simp [Pure.verifyLayerP, hp, show 4 + V * Spec.N = 804 from rfl, h]
+
+abbrev bodyGas : ℕ := forsGas + 3 * wotsGas + pathGas0 + pathGas1 + pathGas2 + returnGas + memGas
+
+set_option maxHeartbeats 2000000 in
+theorem canonBody {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem rdata : ByteArray}
+    {σ : AccountMap} {C : ℕ} {Pb Rb msg sig : Bytes} (h : Inputs ee.calldata Pb Rb msg sig)
+    (r : RP fork feBytecode ee g s0 (UInt256.ofNat bodyPC)
+      [UInt256.ofNat 324, UInt256.ofNat 228, UInt256.ofNat 132] mem rdata σ C) :
+    RPret fork feBytecode g s0 σ (Call.output (Pure.verifyP (Pb.take 20 ++ Rb.take 20) msg sig)) (C + bodyGas) := by
+  have hP : (Pb.take 20).length = 20 := by simp [h.hP.1]
+  have hR : (Rb.take 20).length = 20 := by simp [h.hR.1]
+  have hsl := h.hsl
+  have hsz := h.size
+  have hcds : ee.calldata.size < 2 ^ 256 := by omega
+  have part : ∀ a n : ℕ, a ≤ 6772 → memHas ee.calldata (324 + a) ((sig.drop a).take n) := fun a n ha =>
+    memHas_take (memHas_drop h.hsig a (by omega)) n
+  obtain ⟨v, t, l, ts, pb, m1, r1, hidx, ht, hl, hts, hpb, hm, hm', hv⟩ := canonFors h r
+  have eq := verifyP_eq _ _ _ _ hP hR h.hml hsl (dg Pb Rb msg sig).1 (dg Pb Rb msg sig).2 rfl
+  simp only [List.drop_drop] at eq
+  generalize (dg Pb Rb msg sig).1 = i at *
+  generalize (dg Pb Rb msg sig).2 = idxs at *
+  rw [pos0 i] at eq
+  simp only at eq
+  rw [eq]
+  clear eq r
+  generalize Pb.take 20 = P at *
+  generalize Pure.forsPkFromSigP P (i / 32) (i % 32) idxs ((sig.drop 20).take 3740) = M0 at *
+  -- Layer 0
+  have s0l : ((sig.drop 3760).take 904).take 804 = (sig.drop 3760).take 804 := by rw [List.take_take]; rfl
+  rcases wotsSpec (layer := 0) rfl (by decide) ht (by omega) hl (by omega) hP hv
+      (by simp [hsl]) (part 3760 804 (by decide)) (by rw [hsz]; decide) hcds hm hm' (by norm_num)
+      (feJumpdest rfl rfl) r1 with ⟨hn, m2, r2⟩ | ⟨pk0, hk0, w0, m2, r2, hw0, h20, h2b⟩
+  · rw [layer_none (pos0 i) (by rw [s0l]; exact hn)]
+    exact (to_output (b := false) (canonFail0 r2)).weaken (by
+      unfold bodyGas failGas0 pathGas0 pathGas1 pathGas2; omega)
+  rw [layer_some (pos0 i) (by rw [s0l]; exact hk0)]
+  dsimp only
+  have ha0 : ((sig.drop 3760).take 904).drop 804 = (sig.drop 4564).take 100 := by
+    rw [List.drop_take, List.drop_drop]
+  rw [ha0]
+  obtain ⟨v1, t1, l1, m3, r3, ht1, hl1, hv1, h30, h3b⟩ := canonLayer0 hP hw0 hidx ht hl hts hpb
+    (by simp [hsl]) (part 4564 100 (by decide)) (by omega) h20 h2b r2
+  generalize Pure.climbP (Pure.treeNodeP P 0 (i / 32)) pk0 (i % 32) (chunks ((sig.drop 4564).take 100) Spec.N) = M1 at *
+  -- Layer 1
+  have s1l : ((sig.drop (3760 + 904)).take 904).take 804 = (sig.drop 4664).take 804 := by rw [List.take_take]; rfl
+  rcases wotsSpec (layer := 1) rfl (by decide) ht1 (by omega) hl1 (by omega) hP hv1
+      (by simp [hsl]) (part 4664 804 (by decide)) (by rw [hsz]; decide) hcds h30 h3b (by norm_num)
+      (feJumpdest rfl rfl) r3 with ⟨hn, m4, r4⟩ | ⟨pk1, hk1, w1, m4, r4, hw1, h40, h4b⟩
+  · rw [layer_none (pos1 i) (by rw [s1l]; exact hn)]
+    exact (to_output (b := false) (canonFail1 r4)).weaken (by
+      unfold bodyGas failGas1 pathGas1 pathGas2; omega)
+  rw [layer_some (pos1 i) (by rw [s1l]; exact hk1)]
+  dsimp only
+  have ha1 : ((sig.drop (3760 + 904)).take 904).drop 804 = (sig.drop 5468).take 100 := by
+    rw [List.drop_take, List.drop_drop]
+  rw [ha1]
+  obtain ⟨v2, m5, r5, hv2, h50, h5b⟩ := canonLayer1 hP hw1 hidx ht1 hl1 hpb
+    (by simp [hsl]) (part 5468 100 (by decide)) (by omega) h40 h4b r4
+  generalize Pure.climbP (Pure.treeNodeP P 1 (i / 1024)) pk1 (i / 32 % 32) (chunks ((sig.drop 5468).take 100) Spec.N) = M2 at *
+  -- Layer 2
+  rcases wotsSpec (layer := 2) (tree := 0) rfl (by decide) rfl (by decide) ht1 (by omega) hP hv2
+      (by simp [hsl]) (part 5568 804 (by decide)) (by rw [hsz]; decide) hcds h50 h5b (by norm_num)
+      (feJumpdest rfl rfl) r5 with ⟨hn, m6, r6⟩ | ⟨pk2, hk2, w2, m6, r6, hw2, h60, h6b⟩
+  · rw [layer_none (pos2 i hidx) hn]
+    exact (to_output (b := false) (canonFail2 r6)).weaken (by unfold bodyGas failGas2 pathGas2; omega)
+  rw [layer_some (pos2 i hidx) hk2]
+  dsimp only
+  rw [List.drop_drop]
+  have hlast : memHas ee.calldata 6696 (sig.drop 6372) := memHas_drop h.hsig _ (by omega)
+  obtain ⟨m7, r7⟩ := canonLayer2 hP hw2 hidx ht ht1 h.hR hpb (by simp [hsl]) hlast (by omega) h60 h6b r6
+  exact (to_output r7).weaken (by unfold bodyGas; omega)
+
+end @ns@
