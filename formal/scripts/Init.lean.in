@@ -1,0 +1,27 @@
+import @ns@.Bytecode
+import FeSphincs.Constructor
+
+open Ethereum Ethereum.EVM Reasoning.Theory
+
+namespace @ns@
+
+def creationPrefix : ByteArray := ⟨#[@PREFIX@]⟩
+def creationCode : ByteArray := creationPrefix ++ feBytecode
+
+set_option maxRecDepth 100000 in
+theorem runtime_size : feBytecode.size = @SIZE@ := by decide +kernel
+
+theorem creation_size : creationCode.size = @CREATION@ := by
+  rw [creationCode, ByteArray.size_append, runtime_size]; rfl
+
+theorem creation_deploys : Deploys creationCode feBytecode @GAS@ := by
+  refine Constructor.deploys (by decide) runtime_size (by decide) ?_
+  intro rest
+  constructor
+  all_goals
+    first
+    | apply D_J_contains_append_left
+    | apply decode_append_left_of_decode
+  all_goals decide +kernel
+
+end @ns@

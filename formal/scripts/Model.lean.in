@@ -1,0 +1,44 @@
+import @ns@.Entry
+import FeSphincs.Spec
+
+/-! # Runtime refinement from the initial state -/
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+
+namespace @ns@
+open LeanSphincs leanSphincs leanSphincs.Spec
+
+abbrev gasBound : ℕ := entryGas + bodyGas
+
+theorem feBytecode_trace {fork : Ethereum.Fork} {σ σ₀ A I} (g : Sat256)
+    (hcode : I.code = feBytecode) (hsize : I.calldata.size < 2 ^ 256) :
+    match feCall I.weiValue.toNat I.calldata with
+    | some b => RPret fork feBytecode g (initState σ σ₀ g A I) σ (Call.output b) gasBound
+    | none => RPrev fork feBytecode g (initState σ σ₀ g A I) ByteArray.empty rejectGas := by
+  have h0 := RP.initState (fork := fork) (σ := σ) (σ₀ := σ₀) (A := A) (g := g) hcode
+  rcases entry_walk h0 hsize with ⟨bad, hr⟩ | ⟨ok, hr⟩
+  · rw [feCall, ite_eq_right bad]
+    exact hr
+  · rw [feCall, ite_eq_left ok, Pure.run_verify, keyAt_eq]
+    exact canonBody (header_inputs ((canonical_iff _).mp ok.2)) hr
+
+theorem feBytecode_run : Refines feBytecode gasBound := by
+  intro fork σ σ₀ A I g hcode hsize
+  have h := feBytecode_trace (fork := fork) (σ := σ) (σ₀ := σ₀) (A := A)
+    (Sat256.ofUInt256 g) hcode hsize
+  have eg : (Sat256.ofUInt256 g).toNat = g.toNat := rfl
+  cases hc : feCall I.weiValue.toNat I.calldata with
+  | some b =>
+      rw [hc] at h
+      rcases h with ⟨hoog, hlt⟩ | ⟨s, hX, hsacc, hsub, hg⟩
+      · exact .inl ⟨Xi_error_of_X (g := g) (by rw [← hcode] at hoog; exact hoog), hlt⟩
+      · refine .inr ⟨s.machineState.gasAvailable.toUInt256, hg, ?_⟩
+        rw [Xi_success_of_X (g := g) (by rw [← hcode] at hX; exact hX), hsacc, hsub]; rfl
+  | none =>
+      rw [hc] at h
+      have h := RPrev.weaken h (show rejectGas ≤ gasBound by decide)
+      rcases h with ⟨hoog, hlt⟩ | ⟨g', hX, hg⟩
+      · exact .inl ⟨Xi_error_of_X (g := g) (by rw [← hcode] at hoog; exact hoog), hlt⟩
+      · exact .inr ⟨g', hg, Xi_revert_of_X (g := g) (by rw [← hcode] at hX; exact hX)⟩
+
+end @ns@

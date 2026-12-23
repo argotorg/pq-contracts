@@ -1,0 +1,93 @@
+import @ns@.WotsLoop
+import FeSphincs.LayersSem
+
+/-! # One call to the WOTS+C subroutine
+
+A digit sum other than 375 returns the failure flag. For an accepted sum
+the 40 chains take exactly 225 steps altogether. Chain 0's first step
+and the other zero steps each cost one gas less than the bound.
+-/
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+namespace @ns@
+open LeanSphincs leanSphincs leanSphincs.Spec Blocks Lay
+
+set_option maxRecDepth 100000
+
+abbrev wotsGas : ℕ := @gas@
+abbrev wotsPC : ℕ := @encode@
+
+set_option maxHeartbeats 2000000 in
+theorem wotsSpec {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {m : ByteArray}
+    {rdata : ByteArray} {σ : AccountMap} {C : ℕ} {l t f v q ret : UInt256} {R : List UInt256}
+    {P Mb sig : Bytes} {layer tree leaf : ℕ}
+    (hl : l.toNat = layer) (hl' : layer < 2 ^ 8) (ht : t.toNat = tree) (ht' : tree < 2 ^ 64)
+    (hf : f.toNat = leaf) (hf' : leaf < 2 ^ 32)
+    (hP : P.length = 20) (hv : wrep v Mb) (hsl : sig.length = 804) (hsig : memHas ee.calldata q.toNat sig)
+    (hqs : q.toNat + 804 ≤ ee.calldata.size) (hcds : ee.calldata.size < 2 ^ 256)
+    (hp0 : memHas m 0 P) (hp128 : memHas m 128 P)
+    (hR : R.length + 32 ≤ 1024) (hret : (D_J feBytecode 0).contains ret = true)
+    (h : RP fork feBytecode ee g s0 (UInt256.ofNat wotsPC) (l :: t :: f :: v :: q :: ret :: R) m rdata σ C) :
+    (Pure.wotsPkFromSigP P layer tree leaf Mb sig = none ∧
+      ∃ m', RP fork feBytecode ee g s0 ret (UInt256.ofNat 0 :: UInt256.ofNat 0 :: R) m' rdata σ (C + wotsGas)) ∨
+    ∃ pk, Pure.wotsPkFromSigP P layer tree leaf Mb sig = some pk ∧
+      ∃ w m', RP fork feBytecode ee g s0 ret (UInt256.ofNat 1 :: w :: R) m' rdata σ (C + wotsGas) ∧ wrep w pk ∧
+        memHas m' 0 (P.take 10) ∧ memHas m' 128 P := by
+  let M := encodeMem m ee.calldata l t f v q
+  let K := keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 66) M
+  have hA : AtWots (chainMem M (treeWord l t) (leafWord f)) K P Mb (sig.take 4) layer tree leaf :=
+    encoding hl hl' ht ht' hf hf' hP hv hp0 hp128 (by simp [hsl]) (memHas_take hsig 4)
+  have hK := hA.hK
+  have hrun : RP fork feBytecode ee g s0 (UInt256.ofNat @test@)
+      (K :: leafWord f :: treeWord l t :: q :: ret :: R) M rdata σ (C + @enccost@) :=
+    fe_block_@encode@ (by simp only [List.length_cons]; omega) h
+  have hsw := feSwar_toNat K
+  rw [hK] at hsw
+  rw [wots_model P layer tree leaf Mb sig hsl]
+  simp only []
+  split_ifs with hs
+  · refine .inl ⟨rfl, ?_⟩
+    have hc : UInt256.eq (UInt256.ofNat 375) (feSwar K) = UInt256.ofNat 0 := by
+      by_contra hne
+      have := (u256_eq_ne_zero _ _).mp hne
+      exact hs (by rw [← hsw, ← this]; rfl)
+    have r1 := fe_block_@test@_fallthrough (by simp only [List.length_cons]; omega) hc hrun
+    have r2 := fe_block_@fail@ (by omega) hret r1
+    exact ⟨_, r2.weaken (by unfold wotsGas; omega)⟩
+  · refine .inr ⟨_, rfl, ?_⟩
+    have hc : UInt256.eq (UInt256.ofNat 375) (feSwar K) ≠ UInt256.ofNat 0 :=
+      (u256_eq_ne_zero _ _).mpr (u256_ext (hsw.trans (not_not.mp hs)).symm)
+    have r1 := fe_block_@test@_taken (by simp only [List.length_cons]; omega) hc hrun
+    have rprep := fe_block_@setup@ (by simp only [List.length_cons]; omega) r1
+    have r2 := trans_0 (R := ret :: R) (by simp only [List.length_cons]; omega) rprep
+    have hI0 := first_inv (h := K.toNat) (layer := layer) (tree := tree) (leaf := leaf) hP hsl hsig hqs hcds hA.h0 hA.h128
+    obtain ⟨m3, v3, r3, hI3⟩ := chains_loop (R := ret :: R) (by simp only [List.length_cons]; omega) hP hsl hI0 r2 39 (by omega)
+    obtain ⟨m4, v4, r4, hE4⟩ := chain_full (R := ret :: R) 39 (by omega) (by simp only [List.length_cons]; omega) hP hI3 r3
+    have r5 := fe_block_@last@ (x0 := v4) (R := ret :: R) (by simp only [List.length_cons]; omega) r4
+    have r6 := fe_block_@tail@ (by omega) hret r5
+    have hl := buf_len (layer := layer) (tree := tree) (leaf := leaf) hP hsl K.toNat 39 (by omega)
+    have hfin : memHas (v4.toByteArray.write 0 m4 (UInt256.ofNat 950).toNat 32) 128
+        (P ++ adrs layer tree WOTS_PK leaf ++ wflat P layer tree leaf sig K.toNat 40) := by
+      rw [show (UInt256.ofNat 950).toNat = 950 from rfl, show (40 : ℕ) = 39 + 1 from rfl, wflat_succ, ← List.append_assoc,
+        memHas_append, hl]
+      exact ⟨memHas_wword_frame hE4.hb _ _ (by left; rw [hl]), memHas_wword hE4.hv _ _⟩
+    have hw := kec_wrep (a := UInt256.ofNat 128) (n := UInt256.ofNat 842) hfin
+      (by rw [buf_len hP hsl K.toNat 40 (by omega)]; rfl)
+    have hcost : wsteps K.toNat 39 + (15 - wdig K.toNat 39) = 225 := by
+      have := wsteps_total K.toNat 40
+      rw [← hK] at hs
+      have hs' : ((List.range 40).map fun i ↦ wdig K.toNat i).sum = 375 := not_not.mp hs
+      rw [hs'] at this
+      rw [← wsteps_succ]
+      exact (Nat.add_right_cancel (this.trans (by norm_num : 15 * 40 = 225 + 375)))
+    rw [jumpSum_full] at r6
+    refine ⟨_, _, r6.weaken (by unfold exitCost wotsGas; omega), ?_, ?_, ?_⟩
+    · rw [thP_eq, ← hK]; exact hw
+    · have := memHas_take hE4.h0 10
+      rw [show (Qc P layer tree leaf 39).take 10 = P.take 10 by
+        simp [Qc, pre32, List.take_append_of_le_length, hP]] at this
+      exact memHas_wword_frame this _ _ (by left; simp only [List.length_take, hP, show (UInt256.ofNat 950).toNat = 950 from rfl]; omega)
+    · have := memHas_take hfin 20
+      rwa [List.append_assoc, List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)] at this
+
+end @ns@

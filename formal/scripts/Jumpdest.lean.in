@@ -1,0 +1,18 @@
+import @ns@.Bytecode
+import FeSphincs.Iface
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+
+namespace @ns@
+open LeanSphincs
+
+/-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination.
+For a literal offset both hypotheses are `rfl`. -/
+theorem feJumpdest {pc : UInt256} {s : List EVM.Disassembly.Instr}
+    (h : Bytecode.tree.get? pc.toNat = some s) (hjd : EVM.Disassembly.startsJD s = true) :
+    (D_J feBytecode 0).contains pc = true := by
+  have hj := Bytecode.jumpdest_code h hjd pc.val.isLt
+  rw [u256_ofNat_toNat] at hj
+  exact hj
+
+end @ns@

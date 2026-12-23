@@ -1,0 +1,194 @@
+import @ns@.WotsStep
+
+/-!
+# The WOTS loop and its overlapping buffers
+
+Before chain n the public key buffer contains the first n endpoints.
+Unread elements of the signature start 12 bytes past its end. A 32-byte
+store at offset 170 + 20*n therefore ends exactly at the start of
+element n + 1. We only carry the unread suffix through each step.
+-/
+
+open Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+
+namespace @ns@
+
+open LeanSphincs leanSphincs leanSphincs.Spec Blocks
+
+set_option maxRecDepth 100000
+
+/-- The steps of chain `n` from position `j` on. -/
+theorem steps_from {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {rdata : ByteArray} {σ : AccountMap} {R : List UInt256} {K : UInt256}
+    (n : ℕ) (hn : n < 40) (hR : R.length + 16 ≤ 1024) :
+    ∀ (c j : ℕ), j + c = 15 → ∀ (m : ByteArray) (v : UInt256) (C : ℕ),
+      RP fork feBytecode ee g s0 (UInt256.ofNat (spc (cs n) j)) (v :: stk n K R) m rdata σ C →
+      RP fork feBytecode ee g s0 (UInt256.ofNat (spc (cs n) 15))
+        ((srun (List.range' j c) m v).2 :: stk n K R) (srun (List.range' j c) m v).1 rdata σ (C + 63 * c)
+  | 0, j, hj, m, v, C, h => by
+    obtain rfl : j = 15 := by omega
+    exact h
+  | c + 1, j, hj, m, v, C, h =>
+    (steps_from n hn hR c (j + 1) (by omega) _ _ _ (step_any n hn j (by omega) hR h)).cost (by ring)
+
+section Inv
+variable (P : Bytes) (layer tree leaf : ℕ) (sig : Bytes) (h : ℕ)
+
+/-- The state at the entry of chain `n`: the start of the chain in `v`, its address at 0, the
+public-key buffer with the ends before, and the chains of the signature in memory. -/
+structure WI (m : ByteArray) (v : UInt256) (n : ℕ) : Prop where
+  hv : wrep v (wchunk sig n)
+  h0 : memHas m 0 (Qc P layer tree leaf n)
+  hb : memHas m 128 (P ++ adrs layer tree WOTS_PK leaf ++ wflat P layer tree leaf sig h n)
+  hs : memHas m (182 + 20 * n) (sig.drop (4 + 20 * n))
+
+/-- The state at the end of chain `n`. -/
+structure WE (m : ByteArray) (v : UInt256) (n : ℕ) : Prop where
+  hv : wrep v (wend P layer tree leaf sig h n)
+  h0 : memHas m 0 (Qc P layer tree leaf n)
+  hb : memHas m 128 (P ++ adrs layer tree WOTS_PK leaf ++ wflat P layer tree leaf sig h n)
+  hs : memHas m (182 + 20 * n) (sig.drop (4 + 20 * n))
+
+end Inv
+
+variable {P : Bytes} {layer tree leaf : ℕ} {sig : Bytes}
+
+theorem buf_len (hP : P.length = 20) (hsl : sig.length = 804) (h n : ℕ) (hn : n ≤ 40) :
+    (P ++ adrs layer tree WOTS_PK leaf ++ wflat P layer tree leaf sig h n).length = 20 + 22 + 20 * n := by
+  rw [List.length_append, List.length_append, hP, adrs_length, wflat_length P layer tree leaf sig h hsl n hn]
+
+/-- Chain `n`, from its digit to its end. -/
+theorem chain_full {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {rdata : ByteArray} {σ : AccountMap} {R : List UInt256} {K : UInt256} {m : ByteArray} {v : UInt256} {C : ℕ}
+    (n : ℕ) (hn : n < 40) (hR : R.length + 16 ≤ 1024) (hP : P.length = 20)
+    (hI : WI P layer tree leaf sig K.toNat m v n)
+    (hr : RP fork feBytecode ee g s0 (UInt256.ofNat (spc (cs n) (wdig K.toNat n))) (v :: stk n K R) m rdata σ C) :
+    ∃ m' v', RP fork feBytecode ee g s0 (UInt256.ofNat (epc n)) (v' :: exitStack n K R) m' rdata σ (C + 63 * (15 - wdig K.toNat n) + exitCost) ∧
+      WE P layer tree leaf sig K.toNat m' v' n := by
+  have hd := wdig_lt K.toNat n
+  have r1 := steps_from n hn hR (15 - wdig K.toNat n)
+    (wdig K.toNat n) (by omega) m v C hr
+  have hjs : ∀ j ∈ List.range' (wdig K.toNat n) (15 - wdig K.toNat n), j < 16 := by
+    intro j hj; rw [List.mem_range'_1] at hj; omega
+  obtain ⟨a, b, c⟩ := srun_spec (Qc P layer tree leaf n) (Qc_length P hP _ _ _ _) _ m v _ hI.h0 hI.hv
+    (fun j hj => by have := hjs j hj; omega)
+  rw [foldl_cstep (fun j hj => Qc_adrs P layer tree leaf n j (by omega) (by omega)) _ _ hjs] at a
+  exact ⟨_, _, chain_exit n hn hR r1, a, b, memHas_congr (fun i hi _ => c i (by omega)) hI.hb,
+    memHas_congr (fun i hi _ => c i (by omega)) hI.hs⟩
+
+/-- The address up to the chain index, with another index. -/
+theorem memHas_Qc (hP : P.length = 20) {m : ByteArray} {n' : ℕ} (n : ℕ) (hn : n < 256)
+    (h : memHas m 0 (Qc P layer tree leaf n')) :
+    memHas ((⟨#[UInt8.ofNat (UInt256.ofNat n).toNat]⟩ : ByteArray).write 0 m (UInt256.ofNat 37).toNat 1) 0
+      (Qc P layer tree leaf n) := by
+  have hl : (pre32 P layer tree CHAIN leaf ++ ([0, 0, 0] : List UInt8)).length = 37 := by simp [pre32_length P hP]
+  unfold Qc at h ⊢
+  rw [show ([UInt8.ofNat n', 0, 0, 0] : List UInt8) = [UInt8.ofNat n'] ++ [0, 0, 0] from rfl, memHas_append, memHas_append (L1 := [UInt8.ofNat n']), hl] at h
+  rw [show ([UInt8.ofNat n, 0, 0, 0] : List UInt8) = [UInt8.ofNat n] ++ [0, 0, 0] from rfl, memHas_append, memHas_append (L1 := [UInt8.ofNat n]), hl]
+  rw [show (UInt256.ofNat 37).toNat = 37 from rfl, lit_toNat n (by omega)]
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨memHas_congr (fun i _ hi => ?_) h1, ?_, memHas_congr (fun i hi _ => ?_) h3⟩
+  · rw [mb_byte, ite_eq_right (by rw [hl] at hi; omega)]
+  · rw [memHas_singleton, mb_byte, ite_eq_left (by omega)]
+  · rw [mb_byte, ite_eq_right (by simp only [List.length_singleton] at hi; omega)]
+
+/-- The store of the end of chain `n - 1` and the load of chain `n`. -/
+theorem trans_inv (hP : P.length = 20) (hsl : sig.length = 804) {h : ℕ} {m : ByteArray} {v : UInt256} (n : ℕ) (h1 : 1 ≤ n) (hn : n < 40)
+    (hE : WE P layer tree leaf sig h m v (n - 1)) : WI P layer tree leaf sig h (tmem n m v) (tval n m v) n := by
+  obtain ⟨n, rfl⟩ : ∃ n', n = n' + 1 := ⟨n - 1, by omega⟩
+  simp only [Nat.add_sub_cancel] at hE
+  have ew : (UInt256.ofNat (170 + 20 * n)).toNat = 170 + 20 * n := lit_toNat _ (by omega)
+  have eb : (UInt256.ofNat (182 + 20 * (n + 1))).toNat = 182 + 20 * (n + 1) := lit_toNat _ (by omega)
+  have hl := buf_len (layer := layer) (tree := tree) (leaf := leaf) hP hsl h n (by omega)
+  have hs' : memHas (v.toByteArray.write 0 m (UInt256.ofNat (170 + 20 * n)).toNat 32)
+      (182 + 20 * (n + 1)) (sig.drop (4 + 20 * (n + 1))) := by
+    have hs := memHas_drop hE.hs 20 (by simp [hsl]; omega)
+    rw [List.drop_drop, show 4 + 20 * n + 20 = 4 + 20 * (n + 1) by omega,
+      show 182 + 20 * n + 20 = 182 + 20 * (n + 1) by omega] at hs
+    rw [ew]
+    exact memHas_wword_frame hs _ _ (by right; omega)
+  have hout : ∀ (M : ByteArray) (i : ℕ), 74 ≤ i →
+      mb ((⟨#[UInt8.ofNat (UInt256.ofNat (n + 1)).toNat]⟩ : ByteArray).write 0 M (UInt256.ofNat 37).toNat 1) i = mb M i := by
+    intro M i hi
+    rw [mb_byte, show (UInt256.ofNat 37).toNat = 37 from rfl, ite_eq_right (by omega)]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold tval
+    simp only [Nat.add_sub_cancel]
+    refine wrep_mload (wchunk_length sig hsl (n + 1) (by omega)) ?_
+    rw [eb]
+    exact memHas_take hs' 20
+  · unfold tmem
+    simp only [Nat.add_sub_cancel]
+    refine memHas_Qc hP (n + 1) (by omega) (n' := n) ?_
+    rw [ew]
+    exact memHas_wword_frame hE.h0 _ _ (by left; rw [Qc_length P hP]; omega)
+  · unfold tmem
+    simp only [Nat.add_sub_cancel]
+    refine memHas_congr (fun i hi _ => hout _ i (by omega)) ?_
+    rw [wflat_succ, ← List.append_assoc, memHas_append, hl, ew]
+    refine ⟨memHas_wword_frame hE.hb _ _ (by left; rw [hl]; omega), ?_⟩
+    rw [show 128 + (20 + 22 + 20 * n) = 170 + 20 * n by omega]
+    exact memHas_wword hE.hv _ _
+  · unfold tmem
+    simp only [Nat.add_sub_cancel]
+    exact memHas_congr (fun i hi _ => hout _ i (by omega)) hs'
+
+/-- The chains up to the entry of chain `n`. -/
+theorem chains_loop {fork : Ethereum.Fork} {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {rdata : ByteArray} {σ : AccountMap} {R : List UInt256} {K : UInt256} {m : ByteArray} {v : UInt256} {C : ℕ}
+    (hR : R.length + 16 ≤ 1024) (hP : P.length = 20) (hsl : sig.length = 804)
+    (hI : WI P layer tree leaf sig K.toNat m v 0)
+    (hr : RP fork feBytecode ee g s0 (UInt256.ofNat (spc (cs 0) (wdig K.toNat 0))) (v :: stk 0 K R) m rdata σ C) :
+    ∀ n < 40, ∃ m' v', RP fork feBytecode ee g s0 (UInt256.ofNat (spc (cs n) (wdig K.toNat n))) (v' :: stk n K R) m' rdata σ
+        (C + 63 * wsteps K.toNat n + exitCost * n + jumpSum n) ∧
+      WI P layer tree leaf sig K.toNat m' v' n
+  | 0, _ => ⟨m, v, hr.cost (by simp [wsteps, jumpSum]), hI⟩
+  | n + 1, hn => by
+    obtain ⟨m1, v1, r1, hI1⟩ := chains_loop hR hP hsl hI hr n (by omega)
+    obtain ⟨m2, v2, r2, hE2⟩ := chain_full n (by omega) hR hP hI1 r1
+    have r3 := trans_any (n + 1) (by omega) hn hR r2
+    exact ⟨_, _, r3.cost (by rw [wsteps_succ, jumpSum]; ring), trans_inv hP hsl (n + 1) (by omega) hn hE2⟩
+
+/-- The state at the entry of chain 0. -/
+theorem first_inv (hP : P.length = 20) (hsl : sig.length = 804) {h : ℕ} {m cd : ByteArray} {q : UInt256}
+    (hsig : memHas cd q.toNat sig) (hq : q.toNat + 804 ≤ cd.size) (hcd : cd.size < 2 ^ 256)
+    (h0 : memHas m 0 (P ++ adrs layer tree CHAIN leaf)) (hpk : memHas m 128 (P ++ adrs layer tree WOTS_PK leaf)) :
+    WI P layer tree leaf sig h
+      ((⟨#[UInt8.ofNat (UInt256.ofNat 0).toNat]⟩ : ByteArray).write 0 (mem0 cd m q) (UInt256.ofNat 37).toNat 1)
+      (memLoad (UInt256.ofNat 182) (mem0 cd m q)) 0 := by
+  have hsd : (sig.drop 4).length = 800 := by simp [hsl]
+  have eq : (UInt256.ofNat 4 + q).toNat = q.toNat + 4 := by
+    rw [uadd_toNat, lit_toNat _ (by norm_num), Nat.mod_eq_of_lt (by unfold UInt256.size; omega), Nat.add_comm]
+  have hlo : ∀ i, i < 182 → mb (mem0 cd m q) i = mb m i := by
+    intro i hi
+    unfold mem0
+    simp only [eq, show (UInt256.ofNat 182).toNat = 182 from rfl, show (UInt256.ofNat 800).toNat = 800 from rfl]
+    rw [mb_write _ _ _ _ _ _ (by omega), ite_eq_right (by omega)]
+  have hs : memHas (mem0 cd m q) 182 (sig.drop 4) := by
+    unfold mem0
+    simp only [eq, show (UInt256.ofNat 182).toNat = 182 from rfl, show (UInt256.ofNat 800).toNat = 800 from rfl]
+    have hd := memHas_drop hsig 4 (by omega)
+    intro i hi
+    rw [mb_write _ _ _ _ _ _ (by omega), ite_eq_left (by omega), Nat.add_sub_cancel_left]
+    exact hd i hi
+  have hQ0 : memHas m 0 (Qc P layer tree leaf 0) := by
+    have := memHas_take h0 41
+    rw [adrs_pre, List.take_append, List.take_of_length_le (by rw [pre32_length P hP]; omega), pre32_length P hP] at this
+    unfold Qc
+    rw [List.append_assoc]
+    exact this
+  have hpl : (P ++ adrs layer tree WOTS_PK leaf).length = 20 + 22 := by rw [List.length_append, hP, adrs_length]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · refine wrep_mload (wchunk_length sig hsl 0 (by omega)) ?_
+    exact memHas_take hs 20
+  · refine memHas_Qc hP 0 (by omega) (n' := 0) (memHas_congr (fun i _ hi => hlo i ?_) hQ0)
+    rw [Qc_length P hP] at hi; omega
+  · simp only [wflat, List.range_zero, List.map_nil, List.flatten_nil, List.append_nil]
+    refine memHas_congr (fun i hi hi2 => ?_) hpk
+    rw [hpl] at hi2
+    rw [mb_byte, show (UInt256.ofNat 37).toNat = 37 from rfl, ite_eq_right (by omega), hlo i (by omega)]
+  · change memHas _ 182 (sig.drop 4)
+    refine memHas_congr (fun i hi _ => ?_) hs
+    rw [mb_byte, show (UInt256.ofNat 37).toNat = 37 from rfl, ite_eq_right (by omega)]
+
+end @ns@
