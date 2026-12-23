@@ -281,13 +281,19 @@ contract FeSphincs160StandaloneTest is FeSphincs160Canonical {
 
     function testSphincs160StandaloneEnvelope() public {
         address target = deploySphincs160();
-        bytes memory input = verifyCall(vector(fixtureFunctions("sphincs_160"), 0, false));
+        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
+        bytes memory input = verifyCall(item);
         (bool ok, bytes memory ret) = target.call{value: 1}(input);
         require(!ok && ret.length == 0, "unexpected payable verifier");
         input[0] ^= 0x01;
         expectRevertEmpty(target, input);
         expectRevertEmpty(target, hex"de8f50a1");
         expectRevertEmpty(target, verifyCall(Vector("", "", "", false)));
+
+        // The generic verifier returns false for this wrong length. The standalone one reverts.
+        input = reorderedTails(item);
+        input[131] = 0x27;
+        expectRevertEmpty(target, input);
     }
 }
 
