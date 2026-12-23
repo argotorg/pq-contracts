@@ -24,12 +24,12 @@ fe test -O 2 "$ingot"
 fe build -O s --emit bytecode,runtime-bytecode --out-dir "$out/standalone" "$ingot"
 ```
 
-To run just the standalone Foundry vectors, mutations and ABI tests, use `solc 0.8.39` and the build above.
+To run the standalone Foundry suite, use `solc 0.8.39` and the build above. It checks the ABI, known answers and mutations, and forwards 79,000 gas for each accepted fixture.
 
 ```sh
 mkdir -p "$out/bytecode/fe"
 cp "$out/standalone/LeanSphincs160Standalone.bin" "$out/bytecode/fe/LeanSphincs160Standalone.hex"
-forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract '^FeSphincs160StandaloneTest$' -vv
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --evm-version osaka --match-contract '^FeSphincs160StandaloneTest$' -vv
 ```
 
 ## Multi-scheme Fe verifiers
@@ -41,14 +41,14 @@ The multi-scheme `LeanSphincs160BytesVerifier` keeps the [earlier Geas rule at `
 Run from the repository root with `solc 0.8.39` (required by the unmodified `reference/sphincs-160/LeanSphincs.sol` pragma). For Core Solidity, set `SOLCORE_STD` to the compiler's standard-library directory.
 
 ```sh
-forge test --root verifiers/solidity --use "$(command -v solc)" -vv
+forge test --root verifiers/solidity --use "$(command -v solc)" --evm-version osaka -vv
 for ingot in verifiers/fe verifiers/fe-sphincs-160; do
     fe build -O 2 --emit bytecode --out-dir verifiers/core-solidity/out/fe "$ingot" || exit 1
 done
 mkdir -p verifiers/core-solidity/out/bytecode/fe
 for f in verifiers/core-solidity/out/fe/*.bin; do cp "$f" "verifiers/core-solidity/out/bytecode/fe/$(basename "$f" .bin).hex"; done
 verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode
-forge test --root verifiers/core-solidity --use "$(command -v solc)" -vv
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --evm-version osaka -vv
 ```
 
 Pass `--optimize-runs RUNS` immediately after the output directory to set the
@@ -60,7 +60,7 @@ To favor execution gas over deployment size, rebuild both Core Solidity protocol
 
 ```sh
 SPHINCS_OPTIMIZE_RUNS=max verifiers/core-solidity/compile.sh solcore "$SOLCORE_STD" solc sonatina verifiers/core-solidity/out/bytecode LeanSphincsEip8141 LeanSphincs160Eip8141
-forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract 'SonatinaSphincs(160)?Eip8141Test' -vv
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --evm-version osaka --match-contract 'SonatinaSphincs(160)?Eip8141Test' -vv
 ```
 
 The default is `-O 2`. Both protocol gas tests measure a warm call on the first valid fixture. The 144-bit test also reports the most expensive of its four valid fixtures. A frame transaction also pays for the rest of verification.
@@ -78,7 +78,7 @@ done
 A differential fuzz suite feeds the same inputs to every build of each scheme (including both protocol verifiers) and requires identical results. After building the bytecode above:
 
 ```sh
-forge test --root verifiers/core-solidity --use "$(command -v solc)" --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv
+forge test --root verifiers/core-solidity --use "$(command -v solc)" --evm-version osaka --match-contract DifferentialFuzzTest --fuzz-runs 20000 --fuzz-seed 0x20261209 -vv
 ```
 
 See [public devnet admission](../BENCHMARKS.md#public-devnet-admission) for the separate frame transaction results. Foundry measures ordinary calls and does not submit transactions to the devnet.

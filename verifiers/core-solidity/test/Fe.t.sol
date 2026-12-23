@@ -169,8 +169,12 @@ contract FeSphincsEip8141Test is SphincsEip8141Vectors {
 
 abstract contract FeSphincs160Canonical is Sphincs160Vectors {
     function testSphincs160BytesFastPath() public {
-        Vector memory item = vector(fixtureFunctions("sphincs_160"), 0, false);
-        checkFastPath(deploySphincs160(), verifyCall(item), SPHINCS_160_GAS);
+        address target = deploySphincs160();
+        string[] memory fixtures = fixtureFunctions("sphincs_160");
+        for (uint256 i; i < SPHINCS160_CASES; ++i) {
+            Vector memory item = vector(fixtures, i, false);
+            if (item.accepted) checkFastPath(target, verifyCall(item), SPHINCS_160_GAS);
+        }
     }
 
     function expectRevertEmpty(address target, bytes memory input) internal view {
