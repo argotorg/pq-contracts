@@ -26,10 +26,14 @@ One is enough. All are draft branches built from source.
 
 ```sh
 git clone --branch bogota-frame-transactions-0.8.38 https://github.com/micahscopes/solidity
-cd solidity && mkdir build && cd build
+cd solidity
+git submodule update --init --depth 1 deps/fmtlib deps/nlohmann-json deps/range-v3
+mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_Z3=OFF -DUSE_CVC4=OFF
 cmake --build . --target solc -j
 ```
+
+CMake initializes those three submodules implicitly when they are missing, which clones their full histories. Initializing them shallowly first avoids those extra downloads.
 
 This branch is the draft applied to the 0.8.38 release, so existing `^0.8.x` sources and libraries compile unchanged. The branch `bogota-frame-transactions` is the same change on the 0.9 development line. Build requirements are those of the [Solidity build documentation](https://docs.soliditylang.org/en/latest/installing-solidity.html#building-from-source).
 
